@@ -59,6 +59,7 @@ FILA_JOBS_URL=... FILA_JOBS_DLQ_URL=... FILA_RESULTADOS_URL=... BUCKET_ARQUIVOS=
 | `TIMEOUT_FFMPEG_SEGUNDOS` | `600` | Timeout do ffmpeg |
 | `DIRETORIO_TEMPORARIO` | diretório temporário do SO | Onde ficam vídeo, frames e zip de cada job |
 | `PUBLICAR_PROCESSAMENTO_INICIADO` | `true` | Publica `VideoProcessamentoIniciado` ao aceitar um job (*best effort*) |
+| `CONSUMIR_DLQ` | `true` | Liga o consumidor da DLQ de jobs (`VideoFalhou` com `TENTATIVAS_ESGOTADAS`) |
 | `NEW_RELIC_LICENSE_KEY` | — | Sem ela, o agente da New Relic fica desligado |
 | `NEW_RELIC_APP_NAME` | — | `fiapx-video-worker-hml` em HML |
 
@@ -104,6 +105,27 @@ rode a suíte num container:
 ```bash
 docker run --rm -e UV_PROJECT_ENVIRONMENT=/tmp/venv -v "$PWD:/app" -w /app   ghcr.io/astral-sh/uv:python3.14-trixie-slim   sh -c "apt-get update -qq && apt-get install -y -qq ffmpeg >/dev/null && uv sync --frozen && uv run pytest --cov"
 ```
+
+## Resiliência
+
+Todo vídeo termina em `CONCLUIDO` ou `ERRO`. A decisão fica em uma função só,
+`domain/erros.py::classificar_erro`:
+
+| Situação | Classe | O que acontece |
+|---|---|---|
+| Zip do `videoId` já existe no S3 | — | Não reprocessa: lê `x-amz-meta-frames` e republica `VideoProcessado` |
+| Vídeo corrompido, formato ilegível, > 15 min | permanente `VIDEO_INVALIDO` | `VideoFalhou` na hora, mensagem apagada |
+| Zero frames | permanente `SEM_FRAMES` | idem |
+| ffmpeg passou do timeout | passageiro na 1ª tentativa (pode ser CPU limitada); permanente `TEMPO_ESGOTADO` a partir da 2ª | idem, a partir da 2ª |
+| `NoSuchKey` (404) no vídeo | permanente `ARQUIVO_AUSENTE` | idem |
+| `403` no vídeo | passageiro: no HEAD não dá para separar "sem permissão" de credencial expirada | Volta à fila; se persistir, DLQ |
+| ffmpeg morto por sinal (OOM) | passageiro | Volta à fila |
+| S3/SQS fora, timeout de rede, erro inesperado | passageiro | Mensagem não é apagada; volta quando a visibilidade expira, até o `maxReceiveCount` |
+| Mensagem na DLQ de jobs | `TENTATIVAS_ESGOTADAS` | O consumidor da DLQ publica `VideoFalhou` (ou `VideoProcessado`, se o zip existir) e apaga. Se falhar, a mensagem volta com espera crescente (60 s, 120 s, ... até 12 h) |
+| SIGTERM | cancelamento | Mensagem volta para a fila |
+
+`VideoFalhou` leva `{codigo, motivo}`; `motivo` é texto curto para o usuário, e o
+stderr do ffmpeg só vai para o log.
 
 ## Imagem
 

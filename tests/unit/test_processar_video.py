@@ -8,8 +8,9 @@ import pytest
 
 from tests.fakes import ArmazenamentoEmMemoria, ExtratorFalso, PublicadorEmMemoria
 from tests.mensagens import USER_ID, solicitacao_json
+from video_worker.application.portas import JobCancelado
 from video_worker.application.processar_video import ProcessarVideo
-from video_worker.domain.erros import SemFrames, TempoEsgotado, VideoInvalido
+from video_worker.domain.erros import ArquivoAusente, SemFrames, TempoEsgotado, VideoInvalido
 from video_worker.domain.eventos import SolicitacaoDeProcessamento, TipoEvento
 
 
@@ -45,7 +46,7 @@ def test_gera_o_zip_com_os_frames_grava_no_s3_e_publica_video_processado(
         nomes = arquivo_zip.namelist()
         assert {i.compress_type for i in arquivo_zip.infolist()} == {zipfile.ZIP_STORED}
     assert nomes == [f"frame_{i:04d}.png" for i in range(1, 11)]
-    assert armazenamento.metadados[chave] == {"frames": "10"}
+    assert armazenamento.metadados_gravados[chave] == {"frames": "10"}
     [evento] = publicador.eventos
     assert evento.event_type is TipoEvento.VIDEO_PROCESSADO
     assert evento.payload == {"chaveZip": chave, "qtdFrames": 10}
@@ -62,40 +63,123 @@ def test_nao_sobra_diretorio_temporario_depois_do_sucesso(
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.parametrize("erro", [VideoInvalido("corrompido"), TempoEsgotado("lento")])
-def test_nao_sobra_diretorio_temporario_depois_do_erro(
-    tmp_path: Path, solicitacao: SolicitacaoDeProcessamento, erro: Exception
+@pytest.mark.parametrize(
+    ("erro", "codigo"),
+    [
+        (VideoInvalido("corrompido"), "VIDEO_INVALIDO"),
+        (SemFrames("nada"), "SEM_FRAMES"),
+    ],
+)
+def test_erro_permanente_publica_video_falhou_e_nao_sobra_diretorio(
+    tmp_path: Path, solicitacao: SolicitacaoDeProcessamento, erro: Exception, codigo: str
 ) -> None:
     caso_de_uso, armazenamento, publicador = montar(tmp_path, solicitacao, ExtratorFalso(erro=erro))
+
+    caso_de_uso.processar(solicitacao, threading.Event())  # não propaga: a mensagem é apagada
+
+    [evento] = publicador.eventos
+    assert evento.event_type is TipoEvento.VIDEO_FALHOU
+    assert evento.payload["codigo"] == codigo
+    assert "ffmpeg" not in evento.payload["motivo"]
+    assert list(tmp_path.iterdir()) == []
+    assert not any(chave.startswith("zips/") for chave in armazenamento.objetos)
+
+
+def test_zero_frames_vira_video_falhou_sem_frames(
+    tmp_path: Path, solicitacao: SolicitacaoDeProcessamento
+) -> None:
+    caso_de_uso, _, publicador = montar(tmp_path, solicitacao, ExtratorFalso(frames=0))
+
+    caso_de_uso.processar(solicitacao, threading.Event())
+
+    assert publicador.eventos[0].payload["codigo"] == "SEM_FRAMES"
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_video_acima_da_duracao_maxima_vira_video_invalido_sem_extrair(
+    tmp_path: Path, solicitacao: SolicitacaoDeProcessamento
+) -> None:
+    extrator = ExtratorFalso(duracao_s=901)
+    caso_de_uso, _, publicador = montar(tmp_path, solicitacao, extrator)
+
+    caso_de_uso.processar(solicitacao, threading.Event())
+
+    assert not extrator.extraiu
+    assert publicador.eventos[0].payload["codigo"] == "VIDEO_INVALIDO"
+
+
+def test_arquivo_ausente_vira_video_falhou(
+    tmp_path: Path, solicitacao: SolicitacaoDeProcessamento
+) -> None:
+    caso_de_uso, armazenamento, publicador = montar(tmp_path, solicitacao, ExtratorFalso())
+    armazenamento.falhar_download = ArquivoAusente("404")
+
+    caso_de_uso.processar(solicitacao, threading.Event())
+
+    assert publicador.eventos[0].payload["codigo"] == "ARQUIVO_AUSENTE"
+
+
+@pytest.mark.parametrize("erro", [ConnectionError("S3 fora"), JobCancelado("SIGTERM")])
+def test_erro_passageiro_e_cancelamento_propagam_sem_publicar(
+    tmp_path: Path, solicitacao: SolicitacaoDeProcessamento, erro: Exception
+) -> None:
+    caso_de_uso, armazenamento, publicador = montar(tmp_path, solicitacao, ExtratorFalso())
+    armazenamento.falhar_download = erro
 
     with pytest.raises(type(erro)):
         caso_de_uso.processar(solicitacao, threading.Event())
 
-    assert list(tmp_path.iterdir()) == []
-    assert publicador.eventos == []
-    assert not any(chave.startswith("zips/") for chave in armazenamento.objetos)
-
-
-def test_zero_frames_e_falha(tmp_path: Path, solicitacao: SolicitacaoDeProcessamento) -> None:
-    caso_de_uso, _, publicador = montar(tmp_path, solicitacao, ExtratorFalso(frames=0))
-
-    with pytest.raises(SemFrames):
-        caso_de_uso.processar(solicitacao, threading.Event())
-
     assert publicador.eventos == []
     assert list(tmp_path.iterdir()) == []
 
 
-def test_video_acima_da_duracao_maxima_e_invalido_sem_extrair(
+def test_falha_ao_publicar_video_falhou_propaga_para_a_mensagem_ficar(
     tmp_path: Path, solicitacao: SolicitacaoDeProcessamento
 ) -> None:
-    extrator = ExtratorFalso(duracao_s=901)
-    caso_de_uso, _, _ = montar(tmp_path, solicitacao, extrator)
+    caso_de_uso, _, publicador = montar(tmp_path, solicitacao, ExtratorFalso(frames=0))
+    publicador.falhar = True
 
-    with pytest.raises(VideoInvalido, match="acima do máximo"):
+    with pytest.raises(ConnectionError):
         caso_de_uso.processar(solicitacao, threading.Event())
 
-    assert not extrator.extraiu
+
+def test_mesma_solicitacao_duas_vezes_processa_uma_vez_e_publica_dois_eventos_iguais(
+    tmp_path: Path, solicitacao: SolicitacaoDeProcessamento
+) -> None:
+    extrator = ExtratorFalso(frames=7)
+    caso_de_uso, armazenamento, publicador = montar(tmp_path, solicitacao, extrator)
+
+    caso_de_uso.processar(solicitacao, threading.Event())
+    caso_de_uso.processar(solicitacao, threading.Event())
+
+    assert extrator.extracoes == 1
+    assert armazenamento.downloads == 1
+    primeiro, segundo = publicador.eventos
+    assert primeiro.event_type is segundo.event_type is TipoEvento.VIDEO_PROCESSADO
+    assert (
+        primeiro.payload
+        == segundo.payload
+        == {
+            "chaveZip": f"zips/{USER_ID}/{solicitacao.video_id}.zip",
+            "qtdFrames": 7,
+        }
+    )
+
+
+@pytest.mark.parametrize("metadados", [{}, {"frames": "abc"}, {"frames": "0"}])
+def test_zip_existente_sem_metadata_valida_e_reprocessado(
+    tmp_path: Path, solicitacao: SolicitacaoDeProcessamento, metadados: dict[str, str]
+) -> None:
+    extrator = ExtratorFalso(frames=4)
+    caso_de_uso, armazenamento, publicador = montar(tmp_path, solicitacao, extrator)
+    chave = f"zips/{USER_ID}/{solicitacao.video_id}.zip"
+    armazenamento.objetos[chave] = b"zip incompleto"
+    armazenamento.metadados_gravados[chave] = metadados
+
+    caso_de_uso.processar(solicitacao, threading.Event())
+
+    assert extrator.extracoes == 1
+    assert publicador.eventos[0].payload["qtdFrames"] == 4
 
 
 def test_duracao_desconhecida_extrai_com_limite_de_tempo(
@@ -117,10 +201,25 @@ def test_duracao_desconhecida_e_frames_acima_do_maximo_e_invalido(
         tmp_path, solicitacao, ExtratorFalso(duracao_s=None, frames=902)
     )
 
-    with pytest.raises(VideoInvalido, match="acima do máximo"):
-        caso_de_uso.processar(solicitacao, threading.Event())
+    caso_de_uso.processar(solicitacao, threading.Event())
 
+    assert publicador.eventos[0].payload["codigo"] == "VIDEO_INVALIDO"
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_timeout_na_primeira_tentativa_propaga_e_na_segunda_vira_video_falhou(
+    tmp_path: Path, solicitacao: SolicitacaoDeProcessamento
+) -> None:
+    caso_de_uso, _, publicador = montar(
+        tmp_path, solicitacao, ExtratorFalso(erro=TempoEsgotado("600 s"))
+    )
+
+    with pytest.raises(TempoEsgotado):
+        caso_de_uso.processar(solicitacao, threading.Event(), tentativa=1)
     assert publicador.eventos == []
+
+    caso_de_uso.processar(solicitacao, threading.Event(), tentativa=2)
+    assert publicador.eventos[0].payload["codigo"] == "TEMPO_ESGOTADO"
     assert list(tmp_path.iterdir()) == []
 
 
