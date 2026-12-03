@@ -1,8 +1,15 @@
-"""Caso de uso ProcessarVideo (fiapx-video-api#23): vídeo no S3 → zip de frames no S3.
+"""Caso de uso ProcessarVideo: vídeo no S3 → zip de frames no S3.
 
 Regra do projeto base (main.go, processVideo): 1 frame por segundo com ffmpeg, saída
 ``frame_%04d.png``, zero frames é falha. Aqui fora da requisição HTTP e sem disco
 compartilhado: cada job usa um diretório temporário próprio, apagado no fim.
+
+Resiliência (fiapx-video-api#24):
+
+- **Idempotência**: se o zip do vídeo já existe, só republica ``VideoProcessado``.
+- **Erro permanente**: publica ``VideoFalhou`` e retorna normalmente, para a mensagem
+  ser apagada (tentar de novo não adianta).
+- **Erro passageiro**: propaga; a mensagem fica na fila e volta depois.
 """
 
 import logging
@@ -11,18 +18,21 @@ import threading
 from pathlib import Path
 
 from video_worker.application.empacotamento import empacotar_frames
+from video_worker.application.idempotencia import METADADO_FRAMES, frames_do_zip_existente
 from video_worker.application.portas import (
     ArmazenamentoDeArquivos,
     ExtratorDeFrames,
     PublicadorDeEventos,
 )
-from video_worker.domain.erros import SemFrames, VideoInvalido
-from video_worker.domain.eventos import SolicitacaoDeProcessamento, video_processado
+from video_worker.domain.erros import SemFrames, TipoDeErro, VideoInvalido, classificar_erro
+from video_worker.domain.eventos import (
+    SolicitacaoDeProcessamento,
+    video_falhou,
+    video_processado,
+)
 from video_worker.domain.video import chave_zip, nome_local_do_video
 
 logger = logging.getLogger(__name__)
-
-METADADO_FRAMES = "frames"  # vira x-amz-meta-frames no S3
 
 
 class ProcessarVideo:
@@ -43,6 +53,33 @@ class ProcessarVideo:
     def processar(self, solicitacao: SolicitacaoDeProcessamento, cancelar: threading.Event) -> None:
         contexto = {"video_id": solicitacao.video_id}
         destino = chave_zip(solicitacao.user_id, solicitacao.video_id)
+        try:
+            qtd_frames = frames_do_zip_existente(self._armazenamento, destino)
+            if qtd_frames is not None:
+                logger.info(
+                    "zip já existe; republicando VideoProcessado sem reprocessar",
+                    extra={**contexto, "qtd_frames": qtd_frames},
+                )
+            else:
+                qtd_frames = self._gerar_zip(solicitacao, destino, cancelar)
+        except Exception as erro:
+            classificacao = classificar_erro(erro)
+            if classificacao.tipo is not TipoDeErro.PERMANENTE or classificacao.codigo is None:
+                raise
+            logger.warning(
+                "erro permanente; publicando VideoFalhou",
+                extra={**contexto, "codigo": classificacao.codigo, "detalhe": str(erro)},
+            )
+            self._publicador.publicar(video_falhou(solicitacao, classificacao.codigo))
+            return
+
+        self._publicador.publicar(video_processado(solicitacao, destino, qtd_frames))
+        logger.info("VideoProcessado publicado", extra={**contexto, "qtd_frames": qtd_frames})
+
+    def _gerar_zip(
+        self, solicitacao: SolicitacaoDeProcessamento, destino: str, cancelar: threading.Event
+    ) -> int:
+        contexto = {"video_id": solicitacao.video_id}
         with tempfile.TemporaryDirectory(
             prefix=f"job-{solicitacao.video_id}-", dir=self._diretorio_temporario
         ) as diretorio:
@@ -75,6 +112,4 @@ class ProcessarVideo:
                 "zip enviado",
                 extra={**contexto, "chave_zip": destino, "bytes": arquivo_zip.stat().st_size},
             )
-
-        self._publicador.publicar(video_processado(solicitacao, destino, qtd_frames))
-        logger.info("VideoProcessado publicado", extra={**contexto, "qtd_frames": qtd_frames})
+        return qtd_frames

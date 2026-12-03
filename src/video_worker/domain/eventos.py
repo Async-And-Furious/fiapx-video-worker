@@ -12,6 +12,8 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
+from video_worker.domain.erros import MOTIVOS, CodigoDeErro
+
 
 class TipoEvento(StrEnum):
     VIDEO_PROCESSAMENTO_SOLICITADO = "VideoProcessamentoSolicitado"
@@ -156,4 +158,13 @@ def video_processado(
         video_id=solicitacao.video_id,
         user_id=solicitacao.user_id,
         payload={"chaveZip": chave_zip, "qtdFrames": qtd_frames},
+    )
+
+
+def video_falhou(solicitacao: SolicitacaoDeProcessamento, codigo: CodigoDeErro) -> Envelope:
+    return Envelope(
+        event_type=TipoEvento.VIDEO_FALHOU,
+        video_id=solicitacao.video_id,
+        user_id=solicitacao.user_id,
+        payload={"codigo": str(codigo), "motivo": MOTIVOS[codigo]},
     )

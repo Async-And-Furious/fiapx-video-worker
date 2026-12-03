@@ -19,6 +19,7 @@ from video_worker.adapters.sinais import instalar_tratador_de_desligamento
 from video_worker.adapters.sqs import FilaSqs, PublicadorSqs
 from video_worker.application.consumidor import ConsumidorDeJobs, OpcoesDoConsumidor
 from video_worker.application.processar_video import ProcessarVideo
+from video_worker.application.tratar_dlq import TratadorDaDlq
 from video_worker.configuracao import Configuracao, ErroDeConfiguracao
 
 logger = logging.getLogger("video_worker")
@@ -32,8 +33,9 @@ Executor = Callable[[Configuracao, threading.Event], None]
 def montar_e_consumir(config: Configuracao, parar: threading.Event) -> None:
     sqs = cliente_sqs(config.regiao_aws, config.espera_long_polling_s)
     publicador = PublicadorSqs(sqs, config.fila_resultados_url)
+    armazenamento = ArmazenamentoS3(cliente_s3(config.regiao_aws), config.bucket)
     processador = ProcessarVideo(
-        armazenamento=ArmazenamentoS3(cliente_s3(config.regiao_aws), config.bucket),
+        armazenamento=armazenamento,
         extrator=ExtratorFfmpeg(timeout_s=config.timeout_ffmpeg_s),
         publicador=publicador,
         duracao_maxima_s=config.duracao_maxima_video_s,
@@ -53,7 +55,22 @@ def montar_e_consumir(config: Configuracao, parar: threading.Event) -> None:
         ),
         tarefa=tarefa_em_background,
     )
-    consumidor.executar(parar)
+    tratador_dlq: threading.Thread | None = None
+    if config.consumir_dlq:
+        tratador = TratadorDaDlq(
+            FilaSqs(sqs, config.fila_jobs_dlq_url),
+            publicador,
+            armazenamento,
+            config.espera_long_polling_s,
+        )
+        tratador_dlq = threading.Thread(target=tratador.executar, args=(parar,), name="dlq")
+        tratador_dlq.start()
+    try:
+        consumidor.executar(parar)
+    finally:
+        parar.set()  # se o consumidor sair por erro, o tratador da DLQ também para
+        if tratador_dlq is not None:
+            tratador_dlq.join()
 
 
 def main(

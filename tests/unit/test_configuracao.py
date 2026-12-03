@@ -47,6 +47,7 @@ def test_lista_todas_as_obrigatorias_ausentes() -> None:
         ("LOG_LEVEL", "verboso", "LOG_LEVEL inválido"),
         ("INTERVALO_HEARTBEAT_SEGUNDOS", "300", "menor que VISIBILIDADE_SEGUNDOS"),
         ("PUBLICAR_PROCESSAMENTO_INICIADO", "talvez", "true ou false"),
+        ("CONSUMIR_DLQ", "talvez", "true ou false"),
     ],
 )
 def test_rejeita_valores_invalidos(
@@ -71,3 +72,9 @@ def test_publicacao_do_iniciado_e_configuravel(
     ambiente["PUBLICAR_PROCESSAMENTO_INICIADO"] = valor
 
     assert Configuracao.do_ambiente(ambiente).publicar_processamento_iniciado is esperado
+
+
+def test_consumo_da_dlq_ligado_por_padrao_e_desligavel(ambiente: dict[str, str]) -> None:
+    assert Configuracao.do_ambiente(ambiente).consumir_dlq is True
+    ambiente["CONSUMIR_DLQ"] = "false"
+    assert Configuracao.do_ambiente(ambiente).consumir_dlq is False
