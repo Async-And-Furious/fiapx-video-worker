@@ -1,0 +1,157 @@
+name: CI
+
+# Esteira de todo PR (fiapx-video-api#6 e #21): tests (ruff, mypy, pytest com 80% de
+# cobertura), sonar e imagem (build, ffmpeg, desligamento limpo e Trivy).
+# Sem OpenAPI nem ZAP: o worker não expõe API.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Instalar ffmpeg (testes de integração do extrator)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          ffmpeg -version | head -n 1
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Instalar dependências (uv.lock congelado)
+        run: uv sync --frozen
+
+      - name: Lint (ruff check)
+        run: uv run ruff check --output-format=github .
+
+      - name: Formatação (ruff format)
+        run: uv run ruff format --check .
+
+      - name: Tipos (mypy)
+        run: uv run mypy
+
+      - name: Testes com gate de cobertura (80%)
+        run: uv run pytest --cov --cov-report=term --cov-report=xml
+
+      - name: Publicar cobertura para o Sonar
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
+  sonar:
+    name: sonar
+    needs: tests
+    # Fork não recebe o SONAR_TOKEN.
+    if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Conferir o SONAR_TOKEN
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          if [[ -z "$SONAR_TOKEN" ]]; then
+            echo '::error::Secret SONAR_TOKEN ausente: criar o projeto Async-And-Furious_fiapx-video-worker no SonarCloud e o secret no repositório.'
+            exit 1
+          fi
+
+      - name: Baixar cobertura gerada pelo job tests
+        uses: actions/download-artifact@v4
+        with:
+          name: coverage-xml
+
+      - name: Análise SonarCloud (Quality Gate bloqueante)
+        uses: SonarSource/sonarqube-scan-action@4d1dc0c91ee400dcf8a6dddf2f705ac36542e304 # v8.4.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: https://sonarcloud.io
+        with:
+          args: -Dsonar.qualitygate.wait=true
+
+  imagem:
+    name: imagem
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    env:
+      IMAGE_REF: local/fiapx-video-worker:${{ github.sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Build da imagem
+        run: docker build --pull --tag "$IMAGE_REF" .
+
+      - name: ffmpeg dentro do container
+        run: |
+          docker run --rm --entrypoint ffmpeg "$IMAGE_REF" -version | head -n 1
+          docker run --rm --entrypoint ffprobe "$IMAGE_REF" -version | head -n 1
+
+      - name: Roda como usuário não-root
+        run: |
+          uid=$(docker run --rm --entrypoint id "$IMAGE_REF" -u)
+          echo "uid=$uid"
+          [[ "$uid" != '0' ]] || { echo 'A imagem roda como root.' >&2; exit 1; }
+
+      - name: SIGTERM encerra limpo dentro do prazo
+        run: bash scripts/ci/testar-desligamento.sh "$IMAGE_REF"
+
+      - name: Trivy (HIGH e CRITICAL com correção disponível reprovam)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.IMAGE_REF }}
+          scanners: vuln
+          vuln-type: os,library
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL
+          trivyignores: .trivyignore
+          format: table
+          exit-code: '1'
+
+      - name: Trivy relatório SARIF
+        if: always()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.IMAGE_REF }}
+          scanners: vuln
+          vuln-type: os,library
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL
+          trivyignores: .trivyignore
+          format: sarif
+          output: trivy-results.sarif
+          exit-code: '0'
+
+      - name: Enviar SARIF
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@411c4c9a36b3fca4d674f06b6396b2c6d23522c6 # v3
+        with:
+          sarif_file: trivy-results.sarif

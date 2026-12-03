@@ -1,0 +1,73 @@
+[project]
+name = "video-worker"
+version = "0.1.0"
+description = "Worker da FIAP X: consome jobs do SQS, extrai os frames do vídeo com ffmpeg e grava o zip no S3."
+readme = "README.md"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "newrelic>=11.0",
+]
+
+[project.scripts]
+video-worker = "video_worker.main:main"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.18",
+    "pytest>=8.4",
+    "pytest-cov>=7.0",
+    "ruff>=0.14",
+]
+
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "S", "N", "RUF", "PL", "PT"]
+ignore = [
+    "RUF001", "RUF002", "RUF003",  # texto em português (acentos e travessões)
+    "PLR2004",                     # números mágicos em comparações simples
+    "N818",                        # exceções em português: Erro*, não *Error
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "PLR0913", "S603", "S607"]
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+mypy_path = "src"
+files = ["src", "tests"]
+
+[[tool.mypy.overrides]]
+module = ["newrelic", "newrelic.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "integracao: testes que dependem de binários externos (ffmpeg) ou de serviços simulados",
+]
+
+[tool.coverage.run]
+source = ["video_worker"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true
+skip_covered = true
+exclude_also = [
+    "if __name__ == .__main__.:",
+    "if TYPE_CHECKING:",
+]
+
+[tool.coverage.xml]
+output = "coverage.xml"
