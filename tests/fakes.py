@@ -129,7 +129,12 @@ class ProcessadorLento:
         self.iniciados = threading.Event()
         self._trava = threading.Lock()
 
-    def processar(self, solicitacao: SolicitacaoDeProcessamento, cancelar: threading.Event) -> None:
+    def processar(
+        self,
+        solicitacao: SolicitacaoDeProcessamento,
+        cancelar: threading.Event,
+        tentativa: int = 1,
+    ) -> None:
         with self._trava:
             self.simultaneos += 1
             self.maximo_simultaneos = max(self.maximo_simultaneos, self.simultaneos)

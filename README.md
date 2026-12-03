@@ -116,10 +116,12 @@ Todo vídeo termina em `CONCLUIDO` ou `ERRO`. A decisão fica em uma função s�
 | Zip do `videoId` já existe no S3 | — | Não reprocessa: lê `x-amz-meta-frames` e republica `VideoProcessado` |
 | Vídeo corrompido, formato ilegível, > 15 min | permanente `VIDEO_INVALIDO` | `VideoFalhou` na hora, mensagem apagada |
 | Zero frames | permanente `SEM_FRAMES` | idem |
-| ffmpeg passou do timeout | permanente `TEMPO_ESGOTADO` | idem |
-| `NoSuchKey`/`AccessDenied` no vídeo | permanente `ARQUIVO_AUSENTE` | idem |
+| ffmpeg passou do timeout | passageiro na 1ª tentativa (pode ser CPU limitada); permanente `TEMPO_ESGOTADO` a partir da 2ª | idem, a partir da 2ª |
+| `NoSuchKey` (404) no vídeo | permanente `ARQUIVO_AUSENTE` | idem |
+| `403` no vídeo | passageiro: no HEAD não dá para separar "sem permissão" de credencial expirada | Volta à fila; se persistir, DLQ |
+| ffmpeg morto por sinal (OOM) | passageiro | Volta à fila |
 | S3/SQS fora, timeout de rede, erro inesperado | passageiro | Mensagem não é apagada; volta quando a visibilidade expira, até o `maxReceiveCount` |
-| Mensagem na DLQ de jobs | `TENTATIVAS_ESGOTADAS` | O consumidor da DLQ publica `VideoFalhou` (ou `VideoProcessado`, se o zip existir) e apaga |
+| Mensagem na DLQ de jobs | `TENTATIVAS_ESGOTADAS` | O consumidor da DLQ publica `VideoFalhou` (ou `VideoProcessado`, se o zip existir) e apaga. Se falhar, a mensagem volta com espera crescente (60 s, 120 s, ... até 12 h) |
 | SIGTERM | cancelamento | Mensagem volta para a fila |
 
 `VideoFalhou` leva `{codigo, motivo}`; `motivo` é texto curto para o usuário, e o

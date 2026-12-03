@@ -8,7 +8,7 @@ from moto import mock_aws
 
 from video_worker.adapters.aws import cliente_s3
 from video_worker.adapters.s3 import ArmazenamentoS3
-from video_worker.domain.erros import ArquivoAusente
+from video_worker.domain.erros import ArquivoAusente, TipoDeErro, classificar_erro
 
 pytestmark = pytest.mark.integracao
 
@@ -56,3 +56,29 @@ def test_outros_erros_do_s3_propagam_como_passageiros(s3: object, tmp_path: Path
     with pytest.raises(ClientError) as erro:
         armazenamento.baixar("videos/u/v/a.mp4", tmp_path / "v")
     assert not isinstance(erro.value, ArquivoAusente)
+
+
+class ClienteComErro:
+    def __init__(self, codigo: str) -> None:
+        self.codigo = codigo
+
+    def download_file(self, *_: object) -> None:
+        raise ClientError({"Error": {"Code": self.codigo}}, "HeadObject")
+
+
+def test_403_no_video_nao_e_arquivo_ausente(tmp_path: Path) -> None:
+    """No HEAD, 403 pode ser credencial expirada: tem que ser passageiro."""
+    armazenamento = ArmazenamentoS3(ClienteComErro("403"), "bucket")  # type: ignore[arg-type]
+
+    with pytest.raises(ClientError) as erro:
+        armazenamento.baixar("videos/u/v/a.mp4", tmp_path / "v")
+
+    assert not isinstance(erro.value, ArquivoAusente)
+    assert classificar_erro(erro.value).tipo is TipoDeErro.PASSAGEIRO
+
+
+def test_404_no_video_e_arquivo_ausente(tmp_path: Path) -> None:
+    armazenamento = ArmazenamentoS3(ClienteComErro("404"), "bucket")  # type: ignore[arg-type]
+
+    with pytest.raises(ArquivoAusente):
+        armazenamento.baixar("videos/u/v/a.mp4", tmp_path / "v")

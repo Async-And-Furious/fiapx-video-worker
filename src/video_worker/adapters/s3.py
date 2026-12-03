@@ -11,10 +11,12 @@ from video_worker.domain.erros import ArquivoAusente
 if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client
 
-# download_file faz um HeadObject antes: objeto ausente chega como "404", e sem
-# permissão como "403". Com s3:ListBucket na role (#12), ausente é sempre 404.
+# download_file faz um HeadObject antes, e a resposta de um HEAD não tem corpo: só o
+# código HTTP. Com s3:ListBucket na role (#12), objeto ausente é sempre "404".
+# "403" fica de fora de propósito: no HEAD ele não distingue "sem permissão no objeto" de
+# credencial expirada, relógio fora ou policy aplicada errada, que passam sozinhos. Se for
+# permanente de verdade, o maxReceiveCount leva a mensagem à DLQ (TENTATIVAS_ESGOTADAS).
 _AUSENTE = frozenset({"404", "NoSuchKey", "NotFound"})
-_SEM_ACESSO = frozenset({"403", "AccessDenied", "Forbidden"})
 
 
 def _codigo(erro: ClientError) -> str:
@@ -30,7 +32,7 @@ class ArmazenamentoS3:
         try:
             self._cliente.download_file(self._bucket, chave, str(destino))
         except ClientError as erro:
-            if _codigo(erro) in _AUSENTE | _SEM_ACESSO:
+            if _codigo(erro) in _AUSENTE:
                 # Erro permanente (fiapx-video-api#24): o arquivo não vai aparecer sozinho.
                 raise ArquivoAusente(f"{_codigo(erro)} ao baixar {chave}") from erro
             raise

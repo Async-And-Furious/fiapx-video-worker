@@ -50,7 +50,12 @@ class ProcessarVideo:
         self._duracao_maxima_s = duracao_maxima_s
         self._diretorio_temporario = diretorio_temporario
 
-    def processar(self, solicitacao: SolicitacaoDeProcessamento, cancelar: threading.Event) -> None:
+    def processar(
+        self,
+        solicitacao: SolicitacaoDeProcessamento,
+        cancelar: threading.Event,
+        tentativa: int = 1,
+    ) -> None:
         contexto = {"video_id": solicitacao.video_id}
         destino = chave_zip(solicitacao.user_id, solicitacao.video_id)
         try:
@@ -63,7 +68,7 @@ class ProcessarVideo:
             else:
                 qtd_frames = self._gerar_zip(solicitacao, destino, cancelar)
         except Exception as erro:
-            classificacao = classificar_erro(erro)
+            classificacao = classificar_erro(erro, tentativa)
             if classificacao.tipo is not TipoDeErro.PERMANENTE or classificacao.codigo is None:
                 raise
             logger.warning(

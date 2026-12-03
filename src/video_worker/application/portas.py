@@ -41,7 +41,10 @@ class ProcessadorDeVideo(Protocol):
     """
 
     def processar(
-        self, solicitacao: SolicitacaoDeProcessamento, cancelar: threading.Event
+        self,
+        solicitacao: SolicitacaoDeProcessamento,
+        cancelar: threading.Event,
+        tentativa: int = 1,
     ) -> None: ...
 
 

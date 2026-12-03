@@ -1,7 +1,8 @@
 """Erros de processamento do vídeo e a classificação deles (fiapx-video-api#24).
 
 - **Permanente**: tentar de novo não adianta (vídeo corrompido, sem frames, longo
-  demais, arquivo ausente). Vira ``VideoFalhou`` na hora e a mensagem é apagada.
+  demais, arquivo ausente; timeout do ffmpeg a partir da 2ª tentativa). Vira
+  ``VideoFalhou`` na hora e a mensagem é apagada.
 - **Passageiro**: qualquer outro erro (S3 ou SQS fora, timeout de rede). A mensagem
   fica na fila e volta quando a visibilidade expira, até o ``maxReceiveCount``; depois,
   a DLQ.
@@ -51,12 +52,18 @@ class SemFrames(ErroPermanente):
     codigo = CodigoDeErro.SEM_FRAMES
 
 
-class TempoEsgotado(ErroPermanente):
+class TempoEsgotado(ErroDeProcessamento):
+    """O ffmpeg passou do timeout.
+
+    Na 1ª tentativa é passageiro: com 2 jobs por pod, o timeout pode vir de CPU limitada
+    (throttling) e não do arquivo. A partir da 2ª tentativa, permanente.
+    """
+
     codigo = CodigoDeErro.TEMPO_ESGOTADO
 
 
 class ArquivoAusente(ErroPermanente):
-    """``NoSuchKey`` ou ``AccessDenied`` no vídeo."""
+    """``NoSuchKey`` (404) no vídeo. O 403 é tratado como passageiro (ver adapters/s3.py)."""
 
     codigo = CodigoDeErro.ARQUIVO_AUSENTE
 
@@ -81,10 +88,17 @@ class Cancelamento(Exception):
     """Base de interrupções por desligamento (não é erro do vídeo)."""
 
 
-def classificar_erro(erro: BaseException) -> Classificacao:
-    """Único lugar que decide se um erro é permanente, passageiro ou cancelamento."""
+def classificar_erro(erro: BaseException, tentativa: int = 1) -> Classificacao:
+    """Único lugar que decide se um erro é permanente, passageiro ou cancelamento.
+
+    ``tentativa`` é o ``ApproximateReceiveCount`` da mensagem.
+    """
     if isinstance(erro, Cancelamento):
         return Classificacao(TipoDeErro.CANCELADO)
+    if isinstance(erro, TempoEsgotado):
+        if tentativa >= 2:
+            return Classificacao(TipoDeErro.PERMANENTE, erro.codigo)
+        return Classificacao(TipoDeErro.PASSAGEIRO)
     if isinstance(erro, ErroPermanente):
         return Classificacao(TipoDeErro.PERMANENTE, erro.codigo)
     return Classificacao(TipoDeErro.PASSAGEIRO)

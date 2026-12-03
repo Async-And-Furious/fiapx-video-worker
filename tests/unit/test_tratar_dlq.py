@@ -5,6 +5,7 @@ import pytest
 
 from tests.fakes import ArmazenamentoEmMemoria, FilaEmMemoria, PublicadorEmMemoria
 from tests.mensagens import USER_ID, solicitacao_json
+from video_worker.application.portas import Mensagem
 from video_worker.application.tratar_dlq import VISIBILIDADE_MAXIMA_S, TratadorDaDlq
 from video_worker.domain.eventos import TipoEvento
 
@@ -60,16 +61,39 @@ def test_mensagem_fora_do_contrato_fica_na_dlq_escondida(caplog: pytest.LogCaptu
     assert "mantida para análise" in caplog.text
 
 
-def test_falha_ao_publicar_mantem_a_mensagem_na_dlq(caplog: pytest.LogCaptureFixture) -> None:
-    dlq = FilaEmMemoria()
+def test_falha_ao_publicar_mantem_a_mensagem_na_dlq_com_espera_crescente(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    dlq = FilaEmMemoria(visibilidade_padrao_s=0)
     message_id = dlq.enviar(solicitacao_json())
+    tratador = TratadorDaDlq(dlq, PublicadorEmMemoria(falhar=True), ArmazenamentoEmMemoria())
+    esperas: list[object] = []
 
-    TratadorDaDlq(dlq, PublicadorEmMemoria(falhar=True), ArmazenamentoEmMemoria()).tratar(
-        receber_um(dlq)
-    )
+    tratador.tratar(receber_um(dlq))
+    esperas.append(caplog.records[-1].__dict__["proxima_tentativa_s"])
+    dlq.alterar_visibilidade(Mensagem(message_id, f"{message_id}#1", ""), 0)
+    tratador.tratar(receber_um(dlq))
+    esperas.append(caplog.records[-1].__dict__["proxima_tentativa_s"])
 
     assert not dlq.apagada(message_id)
-    assert "falha ao tratar mensagem da DLQ" in caplog.text
+    assert not dlq.visivel(message_id)  # adiada, e não de volta em ~30 s
+    assert esperas == [60, 120]
+
+
+def test_falha_ao_consultar_o_zip_nao_impede_o_video_falhou() -> None:
+    dlq, publicador = FilaEmMemoria(), PublicadorEmMemoria()
+    message_id = dlq.enviar(solicitacao_json())
+    armazenamento = ArmazenamentoEmMemoria()
+
+    def sem_acesso(_chave: str) -> None:
+        raise PermissionError("403 em zips/")
+
+    armazenamento.metadados = sem_acesso  # type: ignore[method-assign,assignment]
+
+    TratadorDaDlq(dlq, publicador, armazenamento).tratar(receber_um(dlq))
+
+    assert publicador.eventos[0].payload["codigo"] == "TENTATIVAS_ESGOTADAS"
+    assert dlq.apagada(message_id)
 
 
 def test_falha_ao_esconder_mensagem_invalida_e_so_registrada(
@@ -85,7 +109,7 @@ def test_falha_ao_esconder_mensagem_invalida_e_so_registrada(
     dlq.alterar_visibilidade = falhar  # type: ignore[method-assign,assignment]
     TratadorDaDlq(dlq, PublicadorEmMemoria(), ArmazenamentoEmMemoria()).tratar(mensagem)
 
-    assert "falha ao esconder" in caplog.text
+    assert "falha ao adiar" in caplog.text
 
 
 def test_loop_trata_as_mensagens_e_sobrevive_a_erro_de_recebimento(

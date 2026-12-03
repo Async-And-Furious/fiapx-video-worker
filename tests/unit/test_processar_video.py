@@ -67,7 +67,6 @@ def test_nao_sobra_diretorio_temporario_depois_do_sucesso(
     ("erro", "codigo"),
     [
         (VideoInvalido("corrompido"), "VIDEO_INVALIDO"),
-        (TempoEsgotado("lento"), "TEMPO_ESGOTADO"),
         (SemFrames("nada"), "SEM_FRAMES"),
     ],
 )
@@ -202,10 +201,25 @@ def test_duracao_desconhecida_e_frames_acima_do_maximo_e_invalido(
         tmp_path, solicitacao, ExtratorFalso(duracao_s=None, frames=902)
     )
 
-    with pytest.raises(VideoInvalido, match="acima do máximo"):
-        caso_de_uso.processar(solicitacao, threading.Event())
+    caso_de_uso.processar(solicitacao, threading.Event())
 
+    assert publicador.eventos[0].payload["codigo"] == "VIDEO_INVALIDO"
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_timeout_na_primeira_tentativa_propaga_e_na_segunda_vira_video_falhou(
+    tmp_path: Path, solicitacao: SolicitacaoDeProcessamento
+) -> None:
+    caso_de_uso, _, publicador = montar(
+        tmp_path, solicitacao, ExtratorFalso(erro=TempoEsgotado("600 s"))
+    )
+
+    with pytest.raises(TempoEsgotado):
+        caso_de_uso.processar(solicitacao, threading.Event(), tentativa=1)
     assert publicador.eventos == []
+
+    caso_de_uso.processar(solicitacao, threading.Event(), tentativa=2)
+    assert publicador.eventos[0].payload["codigo"] == "TEMPO_ESGOTADO"
     assert list(tmp_path.iterdir()) == []
 
 

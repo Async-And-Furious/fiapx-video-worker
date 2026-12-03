@@ -252,11 +252,11 @@ class ConsumidorDeJobs:
                 ),
                 self._tarefa("processar_video", {"video_id": solicitacao.video_id}),
             ):
-                self._processador.processar(solicitacao, self._cancelar)
+                self._processador.processar(solicitacao, self._cancelar, mensagem.tentativa)
         except Exception as erro:
             # Erro permanente já virou VideoFalhou dentro do processador; aqui só chegam
             # cancelamento e erro passageiro, e nos dois casos a mensagem volta à fila.
-            tipo = classificar_erro(erro).tipo
+            tipo = classificar_erro(erro, mensagem.tentativa).tipo
             if tipo is TipoDeErro.CANCELADO:
                 logger.warning(
                     "job cancelado no desligamento; a mensagem volta à fila", extra=contexto

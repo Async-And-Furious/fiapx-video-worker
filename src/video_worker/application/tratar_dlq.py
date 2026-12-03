@@ -36,6 +36,7 @@ logger = logging.getLogger(__name__)
 
 VISIBILIDADE_MAXIMA_S = 43_200
 ESPERA_APOS_ERRO_S = 5.0
+BACKOFF_INICIAL_S = 60
 
 
 class TratadorDaDlq:
@@ -78,9 +79,17 @@ class TratadorDaDlq:
             self._esconder(mensagem, contexto)
             return
         contexto["video_id"] = solicitacao.video_id
+        destino = chave_zip(solicitacao.user_id, solicitacao.video_id)
         try:
-            destino = chave_zip(solicitacao.user_id, solicitacao.video_id)
             frames = frames_do_zip_existente(self._armazenamento, destino)
+        except Exception:
+            # Não deixa o vídeo preso por não conseguir consultar o zip (ex.: 403 em zips/):
+            # segue como tentativas esgotadas.
+            logger.warning(
+                "falha ao consultar o zip; seguindo sem ele", extra=contexto, exc_info=True
+            )
+            frames = None
+        try:
             if frames is not None:
                 self._publicador.publicar(video_processado(solicitacao, destino, frames))
                 logger.info("zip já existia; VideoProcessado republicado pela DLQ", extra=contexto)
@@ -94,11 +103,19 @@ class TratadorDaDlq:
                 )
             self._dlq.apagar(mensagem)
         except Exception:
-            # Não apaga: a mensagem continua na DLQ e é tratada de novo mais tarde.
-            logger.exception("falha ao tratar mensagem da DLQ", extra=contexto)
+            # Não apaga: a mensagem continua na DLQ e volta mais tarde, cada vez mais espaçada.
+            espera = min(BACKOFF_INICIAL_S * 2 ** (mensagem.tentativa - 1), VISIBILIDADE_MAXIMA_S)
+            logger.exception(
+                "falha ao tratar mensagem da DLQ; nova tentativa mais tarde",
+                extra={**contexto, "proxima_tentativa_s": espera},
+            )
+            self._adiar(mensagem, espera, contexto)
 
     def _esconder(self, mensagem: Mensagem, contexto: dict[str, object]) -> None:
+        self._adiar(mensagem, VISIBILIDADE_MAXIMA_S, contexto)
+
+    def _adiar(self, mensagem: Mensagem, segundos: int, contexto: dict[str, object]) -> None:
         try:
-            self._dlq.alterar_visibilidade(mensagem, VISIBILIDADE_MAXIMA_S)
+            self._dlq.alterar_visibilidade(mensagem, segundos)
         except Exception:
-            logger.warning("falha ao esconder mensagem da DLQ", extra=contexto, exc_info=True)
+            logger.warning("falha ao adiar mensagem da DLQ", extra=contexto, exc_info=True)
