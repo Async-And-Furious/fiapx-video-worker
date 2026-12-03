@@ -1,7 +1,9 @@
 """Portas da aplicação. Os adaptadores (SQS, S3, ffmpeg) as implementam."""
 
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 from video_worker.domain.eventos import Envelope, SolicitacaoDeProcessamento
@@ -40,6 +42,26 @@ class ProcessadorDeVideo(Protocol):
     def processar(
         self, solicitacao: SolicitacaoDeProcessamento, cancelar: threading.Event
     ) -> None: ...
+
+
+class ArmazenamentoDeArquivos(Protocol):
+    """Bucket de vídeos e zips. Download e upload em streaming, direto do/para o disco."""
+
+    def baixar(self, chave: str, destino: Path) -> None: ...
+
+    def enviar(self, origem: Path, chave: str, metadados: Mapping[str, str]) -> None: ...
+
+
+class ExtratorDeFrames(Protocol):
+    def duracao_s(self, video: Path, cancelar: threading.Event) -> float | None:
+        """Duração em segundos, ou ``None`` se o arquivo não a informa."""
+        ...
+
+    def extrair(
+        self, video: Path, pasta: Path, cancelar: threading.Event, limite_s: int | None = None
+    ) -> list[Path]:
+        """Extrai 1 frame por segundo em ``pasta``, até ``limite_s``, e devolve os arquivos."""
+        ...
 
 
 class JobCancelado(Exception):

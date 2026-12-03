@@ -6,17 +6,19 @@ import sys
 import threading
 from collections.abc import Callable, Mapping
 
-from video_worker.adapters.aws import cliente_sqs
+from video_worker.adapters.aws import cliente_s3, cliente_sqs
+from video_worker.adapters.ffmpeg import ExtratorFfmpeg
 from video_worker.adapters.logs import configurar_logs
 from video_worker.adapters.observabilidade import (
     encerrar_new_relic,
     iniciar_new_relic,
     tarefa_em_background,
 )
+from video_worker.adapters.s3 import ArmazenamentoS3
 from video_worker.adapters.sinais import instalar_tratador_de_desligamento
 from video_worker.adapters.sqs import FilaSqs, PublicadorSqs
 from video_worker.application.consumidor import ConsumidorDeJobs, OpcoesDoConsumidor
-from video_worker.application.processador_pendente import ProcessadorPendente
+from video_worker.application.processar_video import ProcessarVideo
 from video_worker.configuracao import Configuracao, ErroDeConfiguracao
 
 logger = logging.getLogger("video_worker")
@@ -29,10 +31,18 @@ Executor = Callable[[Configuracao, threading.Event], None]
 
 def montar_e_consumir(config: Configuracao, parar: threading.Event) -> None:
     sqs = cliente_sqs(config.regiao_aws, config.espera_long_polling_s)
+    publicador = PublicadorSqs(sqs, config.fila_resultados_url)
+    processador = ProcessarVideo(
+        armazenamento=ArmazenamentoS3(cliente_s3(config.regiao_aws), config.bucket),
+        extrator=ExtratorFfmpeg(timeout_s=config.timeout_ffmpeg_s),
+        publicador=publicador,
+        duracao_maxima_s=config.duracao_maxima_video_s,
+        diretorio_temporario=config.diretorio_temporario,
+    )
     consumidor = ConsumidorDeJobs(
         fila=FilaSqs(sqs, config.fila_jobs_url, visibilidade_s=config.visibilidade_s),
-        publicador=PublicadorSqs(sqs, config.fila_resultados_url),
-        processador=ProcessadorPendente(),
+        publicador=publicador,
+        processador=processador,
         opcoes=OpcoesDoConsumidor(
             concorrencia=config.concorrencia,
             visibilidade_s=config.visibilidade_s,

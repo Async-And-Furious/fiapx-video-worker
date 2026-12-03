@@ -154,3 +154,14 @@ def processamento_iniciado(solicitacao: SolicitacaoDeProcessamento, tentativa: i
         user_id=solicitacao.user_id,
         payload={"tentativa": tentativa},
     )
+
+
+def video_processado(
+    solicitacao: SolicitacaoDeProcessamento, chave_zip: str, qtd_frames: int
+) -> Envelope:
+    return Envelope(
+        event_type=TipoEvento.VIDEO_PROCESSADO,
+        video_id=solicitacao.video_id,
+        user_id=solicitacao.user_id,
+        payload={"chaveZip": chave_zip, "qtdFrames": qtd_frames},
+    )
