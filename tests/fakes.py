@@ -3,7 +3,9 @@
 import itertools
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from video_worker.application.portas import JobCancelado, Mensagem
 from video_worker.domain.eventos import Envelope, SolicitacaoDeProcessamento
@@ -127,3 +129,42 @@ class ProcessadorLento:
         finally:
             with self._trava:
                 self.simultaneos -= 1
+
+
+class ArmazenamentoEmMemoria:
+    def __init__(self, objetos: dict[str, bytes] | None = None) -> None:
+        self.objetos: dict[str, bytes] = dict(objetos or {})
+        self.metadados: dict[str, dict[str, str]] = {}
+
+    def baixar(self, chave: str, destino: Path) -> None:
+        destino.write_bytes(self.objetos[chave])
+
+    def enviar(self, origem: Path, chave: str, metadados: Mapping[str, str]) -> None:
+        self.objetos[chave] = origem.read_bytes()
+        self.metadados[chave] = dict(metadados)
+
+
+class ExtratorFalso:
+    def __init__(
+        self, duracao_s: float = 10.0, frames: int = 10, erro: Exception | None = None
+    ) -> None:
+        self.duracao = duracao_s
+        self.frames = frames
+        self.erro = erro
+        self.extraiu = False
+        self.videos_recebidos: list[Path] = []
+
+    def duracao_s(self, video: Path, cancelar: threading.Event) -> float:
+        self.videos_recebidos.append(video)
+        return self.duracao
+
+    def extrair(self, video: Path, pasta: Path, cancelar: threading.Event) -> list[Path]:
+        self.extraiu = True
+        if self.erro:
+            raise self.erro
+        caminhos = []
+        for i in range(1, self.frames + 1):
+            caminho = pasta / f"frame_{i:04d}.png"
+            caminho.write_bytes(b"\x89PNG" + bytes([i % 256]))
+            caminhos.append(caminho)
+        return caminhos

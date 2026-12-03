@@ -81,6 +81,30 @@ Configuração inválida: o processo registra o erro e sai com código `2`.
   apagadas.
 - Todo log de job leva `video_id` e `message_id`.
 
+## Processamento do vídeo
+
+Caso de uso `ProcessarVideo`, a regra do projeto base (`main.go`, `processVideo`):
+
+1. Diretório temporário único por job (`TemporaryDirectory`), apagado ao final,
+   com ou sem erro.
+2. Baixa o vídeo do S3 em streaming. O arquivo local se chama sempre `video` (mais
+   a extensão, se for uma das aceitas): o nome enviado pelo usuário nunca vira caminho.
+3. `ffprobe` lê a duração; acima de `DURACAO_MAXIMA_VIDEO_SEGUNDOS` é erro.
+4. `ffmpeg -nostdin -i video -vf fps=1 frame_%04d.png`, por lista de argumentos
+   (nunca `shell=True`), com timeout e `terminate()` no desligamento.
+5. Zero frames é falha. Os PNGs vão para um zip `ZIP_STORED` (cada frame é apagado
+   ao entrar no zip, para economizar disco).
+6. Envia `zips/<userId>/<videoId>.zip` em streaming, com `x-amz-meta-frames`, e
+   publica `VideoProcessado` com a chave e a quantidade de frames.
+
+Testes de integração (`-m integracao`) usam o ffmpeg real e o S3/SQS do `moto`;
+os que precisam de ffmpeg são pulados se ele não estiver no `PATH`. No Windows,
+rode a suíte num container:
+
+```bash
+docker run --rm -e UV_PROJECT_ENVIRONMENT=/tmp/venv -v "$PWD:/app" -w /app   ghcr.io/astral-sh/uv:python3.14-trixie-slim   sh -c "apt-get update -qq && apt-get install -y -qq ffmpeg >/dev/null && uv sync --frozen && uv run pytest --cov"
+```
+
 ## Imagem
 
 Multi-stage, base `python:3.14-slim`, ffmpeg do Debian, usuário não-root
