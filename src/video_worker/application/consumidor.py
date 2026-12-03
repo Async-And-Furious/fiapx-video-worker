@@ -35,6 +35,10 @@ logger = logging.getLogger(__name__)
 
 LIMITE_SQS_POR_RECEBIMENTO = 10
 ESPERA_APOS_ERRO_S = 5.0
+# Depois de cancelar, quanto ainda esperar os jobs saírem (ffmpeg encerrado, upload ao S3
+# em andamento). Somado ao prazo de desligamento, precisa caber no
+# terminationGracePeriodSeconds do Deployment.
+ESPERA_APOS_CANCELAR_S = 10.0
 
 FabricaDeTarefa = Callable[[str, dict[str, str]], AbstractContextManager[None]]
 
@@ -49,7 +53,7 @@ class OpcoesDoConsumidor:
     visibilidade_s: int = 300
     intervalo_heartbeat_s: float = 60
     espera_long_polling_s: int = 20
-    prazo_desligamento_s: float = 100
+    prazo_desligamento_s: float = 90
     publicar_iniciado: bool = True
 
 
@@ -117,6 +121,7 @@ class ConsumidorDeJobs:
         self._cancelar = threading.Event()
         self._em_andamento: set[Future[None]] = set()
         self._trava = threading.Lock()
+        self._momento_do_sinal: float | None = None
 
     @property
     def jobs_em_andamento(self) -> int:
@@ -129,7 +134,13 @@ class ConsumidorDeJobs:
             "consumo da fila iniciado",
             extra={"concorrencia": opcoes.concorrencia, "visibilidade_s": opcoes.visibilidade_s},
         )
-        with ThreadPoolExecutor(max_workers=opcoes.concorrencia, thread_name_prefix="job") as pool:
+        # O SIGTERM pode chegar no meio de um long polling; o prazo de desligamento conta
+        # a partir do sinal, não de quando o loop percebe.
+        threading.Thread(
+            target=self._registrar_sinal, args=(parar,), name="sinal", daemon=True
+        ).start()
+        pool = ThreadPoolExecutor(max_workers=opcoes.concorrencia, thread_name_prefix="job")
+        try:
             while not parar.is_set():
                 vagas = opcoes.concorrencia - self.jobs_em_andamento
                 if vagas <= 0:
@@ -142,7 +153,14 @@ class ConsumidorDeJobs:
                         continue
                     self._submeter(pool, mensagem)
             self._desligar()
+        finally:
+            # Não bloqueia: o que ainda estiver rodando não tem a mensagem apagada.
+            pool.shutdown(wait=False, cancel_futures=True)
         logger.info("consumo da fila encerrado")
+
+    def _registrar_sinal(self, parar: threading.Event) -> None:
+        parar.wait()
+        self._momento_do_sinal = time.monotonic()
 
     # ---- loop ----
 
@@ -170,7 +188,7 @@ class ConsumidorDeJobs:
             self._em_andamento.discard(futuro)
 
     def _devolver(self, mensagem: Mensagem) -> None:
-        """Mensagem recebida depois do SIGTERM: volta para a fila na hora."""
+        """Mensagem que não vai ser processada agora: volta para a fila na hora."""
         try:
             self._fila.alterar_visibilidade(mensagem, 0)
         except Exception:
@@ -185,18 +203,26 @@ class ConsumidorDeJobs:
             em_andamento = set(self._em_andamento)
         if not em_andamento:
             return
+        inicio = time.monotonic()
+        decorrido = inicio - (self._momento_do_sinal or inicio)
+        restante = max(0.0, self._opcoes.prazo_desligamento_s - decorrido)
         logger.info(
             "aguardando jobs em andamento",
-            extra={"jobs": len(em_andamento), "prazo_s": self._opcoes.prazo_desligamento_s},
+            extra={"jobs": len(em_andamento), "prazo_restante_s": round(restante, 1)},
         )
-        inicio = time.monotonic()
-        _, pendentes = wait(em_andamento, timeout=self._opcoes.prazo_desligamento_s)
+        _, pendentes = wait(em_andamento, timeout=restante)
         if pendentes:
             logger.warning(
                 "prazo de desligamento esgotado; cancelando jobs, as mensagens voltam à fila",
                 extra={"jobs": len(pendentes)},
             )
             self._cancelar.set()
+            _, presos = wait(pendentes, timeout=ESPERA_APOS_CANCELAR_S)
+            if presos:
+                logger.error(
+                    "jobs não terminaram após o cancelamento; encerrando sem esperar",
+                    extra={"jobs": len(presos)},
+                )
         logger.info(
             "jobs finalizados no desligamento",
             extra={"duracao_s": round(time.monotonic() - inicio, 1)},
@@ -235,6 +261,8 @@ class ConsumidorDeJobs:
                 logger.warning(
                     "job cancelado no desligamento; a mensagem volta à fila", extra=contexto
                 )
+                # Volta na hora, e não só quando a visibilidade renovada pelo heartbeat expirar.
+                self._devolver(mensagem)
             else:
                 logger.exception(
                     "job falhou; a mensagem volta à fila", extra={**contexto, "tipo_erro": tipo}

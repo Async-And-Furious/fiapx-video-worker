@@ -88,21 +88,32 @@ class ProcessarVideo:
             self._armazenamento.baixar(solicitacao.chave_video, video)
             logger.info("vídeo baixado", extra={**contexto, "bytes": video.stat().st_size})
 
+            maximo = self._duracao_maxima_s
             duracao = self._extrator.duracao_s(video, cancelar)
-            if duracao > self._duracao_maxima_s:
-                raise VideoInvalido(
-                    f"duração de {duracao:.0f} s acima do máximo de {self._duracao_maxima_s} s"
+            if duracao is None:
+                logger.warning(
+                    "duração desconhecida; extraindo com limite de tempo", extra=contexto
                 )
+            elif duracao > maximo:
+                raise VideoInvalido(f"duração de {duracao:.0f} s acima do máximo de {maximo} s")
 
             pasta_frames = pasta / "frames"
             pasta_frames.mkdir()
-            frames = self._extrator.extrair(video, pasta_frames, cancelar)
+            # Lê até 2 s além do máximo: o bastante para detectar vídeo longo demais quando a
+            # duração era desconhecida, sem encher o disco.
+            frames = self._extrator.extrair(video, pasta_frames, cancelar, limite_s=maximo + 2)
             if not frames:
                 raise SemFrames("o ffmpeg não gerou nenhuma imagem")
+            if len(frames) > maximo + 1:
+                raise VideoInvalido(f"{len(frames)} frames: vídeo acima do máximo de {maximo} s")
             video.unlink()  # libera disco antes de montar o zip
             logger.info(
                 "frames extraídos",
-                extra={**contexto, "qtd_frames": len(frames), "duracao_video_s": round(duracao, 1)},
+                extra={
+                    **contexto,
+                    "qtd_frames": len(frames),
+                    "duracao_video_s": None if duracao is None else round(duracao, 1),
+                },
             )
 
             arquivo_zip = pasta / "frames.zip"

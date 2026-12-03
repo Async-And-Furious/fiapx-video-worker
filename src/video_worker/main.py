@@ -42,7 +42,7 @@ def montar_e_consumir(config: Configuracao, parar: threading.Event) -> None:
         diretorio_temporario=config.diretorio_temporario,
     )
     consumidor = ConsumidorDeJobs(
-        fila=FilaSqs(sqs, config.fila_jobs_url),
+        fila=FilaSqs(sqs, config.fila_jobs_url, visibilidade_s=config.visibilidade_s),
         publicador=publicador,
         processador=processador,
         opcoes=OpcoesDoConsumidor(

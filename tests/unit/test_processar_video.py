@@ -183,6 +183,32 @@ def test_zip_existente_sem_metadata_valida_e_reprocessado(
     assert publicador.eventos[0].payload["qtdFrames"] == 4
 
 
+def test_duracao_desconhecida_extrai_com_limite_de_tempo(
+    tmp_path: Path, solicitacao: SolicitacaoDeProcessamento
+) -> None:
+    extrator = ExtratorFalso(duracao_s=None, frames=12)
+    caso_de_uso, _, publicador = montar(tmp_path, solicitacao, extrator)
+
+    caso_de_uso.processar(solicitacao, threading.Event())
+
+    assert extrator.limites == [902]
+    assert publicador.eventos[0].payload["qtdFrames"] == 12
+
+
+def test_duracao_desconhecida_e_frames_acima_do_maximo_e_invalido(
+    tmp_path: Path, solicitacao: SolicitacaoDeProcessamento
+) -> None:
+    caso_de_uso, _, publicador = montar(
+        tmp_path, solicitacao, ExtratorFalso(duracao_s=None, frames=902)
+    )
+
+    with pytest.raises(VideoInvalido, match="acima do máximo"):
+        caso_de_uso.processar(solicitacao, threading.Event())
+
+    assert publicador.eventos == []
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_nome_do_arquivo_do_usuario_nao_vira_caminho_local(tmp_path: Path) -> None:
     video_id = str(uuid.uuid4())
     chave = f"videos/{USER_ID}/{video_id}/..\\..\\pwned;rm -rf.MP4"

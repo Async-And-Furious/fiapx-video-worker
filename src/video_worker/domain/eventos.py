@@ -104,10 +104,18 @@ class Envelope:
 
 
 def _uuid(valor: object, campo: str) -> str:
+    """Valida que é um UUID, mas devolve a string como veio.
+
+    Normalizar (minúsculas, sem chaves) faria o ``videoId`` divergir da ``chaveVideo`` e
+    dos eventos que a video-api espera de volta.
+    """
+    if not isinstance(valor, str):
+        raise MensagemInvalida(f"{campo} não é um UUID: {valor!r}")
     try:
-        return str(uuid.UUID(str(valor)))
+        uuid.UUID(valor)
     except ValueError as erro:
         raise MensagemInvalida(f"{campo} não é um UUID: {valor!r}") from erro
+    return valor
 
 
 @dataclass(frozen=True, slots=True)

@@ -171,7 +171,7 @@ class ArmazenamentoEmMemoria:
 
 class ExtratorFalso:
     def __init__(
-        self, duracao_s: float = 10.0, frames: int = 10, erro: Exception | None = None
+        self, duracao_s: float | None = 10.0, frames: int = 10, erro: Exception | None = None
     ) -> None:
         self.duracao = duracao_s
         self.frames = frames
@@ -179,14 +179,18 @@ class ExtratorFalso:
         self.extraiu = False
         self.extracoes = 0
         self.videos_recebidos: list[Path] = []
+        self.limites: list[int | None] = []
 
-    def duracao_s(self, video: Path, cancelar: threading.Event) -> float:
+    def duracao_s(self, video: Path, cancelar: threading.Event) -> float | None:
         self.videos_recebidos.append(video)
         return self.duracao
 
-    def extrair(self, video: Path, pasta: Path, cancelar: threading.Event) -> list[Path]:
+    def extrair(
+        self, video: Path, pasta: Path, cancelar: threading.Event, limite_s: int | None = None
+    ) -> list[Path]:
         self.extraiu = True
         self.extracoes += 1
+        self.limites.append(limite_s)
         if self.erro:
             raise self.erro
         caminhos = []
