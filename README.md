@@ -54,7 +54,7 @@ FILA_JOBS_URL=... FILA_JOBS_DLQ_URL=... FILA_RESULTADOS_URL=... BUCKET_ARQUIVOS=
 | `VISIBILIDADE_SEGUNDOS` | `300` | Visibilidade renovada durante o job |
 | `INTERVALO_HEARTBEAT_SEGUNDOS` | `60` | Intervalo de renovação da visibilidade (menor que a visibilidade) |
 | `ESPERA_LONG_POLLING_SEGUNDOS` | `20` | `WaitTimeSeconds` do `ReceiveMessage` (0 a 20) |
-| `PRAZO_DESLIGAMENTO_SEGUNDOS` | `100` | Espera pelos jobs em andamento após o SIGTERM |
+| `PRAZO_DESLIGAMENTO_SEGUNDOS` | `90` | Espera pelos jobs em andamento, contada a partir do SIGTERM (mais 10 s após cancelar) |
 | `DURACAO_MAXIMA_VIDEO_SEGUNDOS` | `900` | Vídeo mais longo é erro permanente |
 | `TIMEOUT_FFMPEG_SEGUNDOS` | `600` | Timeout do ffmpeg |
 | `DIRETORIO_TEMPORARIO` | diretório temporário do SO | Onde ficam vídeo, frames e zip de cada job |
@@ -77,8 +77,8 @@ Configuração inválida: o processo registra o erro e sai com código `2`.
   visibilidade expira.
 - **SIGTERM:** para de buscar; mensagens recebidas depois do sinal voltam na hora
   (visibilidade 0); espera os jobs até `PRAZO_DESLIGAMENTO_SEGUNDOS`; os que não
-  terminam são cancelados (o ffmpeg é encerrado) e as mensagens deles não são
-  apagadas.
+  terminam são cancelados (o ffmpeg é encerrado) e as mensagens deles voltam
+  para a fila na hora (visibilidade 0), sem serem apagadas.
 - Todo log de job leva `video_id` e `message_id`.
 
 ## Imagem

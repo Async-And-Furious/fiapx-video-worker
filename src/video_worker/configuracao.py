@@ -21,7 +21,7 @@ class Configuracao:
     regiao_aws: str = "us-east-1"
     nivel_log: str = "INFO"
     concorrencia: int = 2
-    prazo_desligamento_s: int = 100
+    prazo_desligamento_s: int = 90
     visibilidade_s: int = 300
     intervalo_heartbeat_s: int = 60
     espera_long_polling_s: int = 20
@@ -75,7 +75,7 @@ class Configuracao:
             nivel_log=texto("LOG_LEVEL", "INFO").upper(),
             concorrencia=inteiro("WORKER_CONCORRENCIA", 2, lambda v: v > 0, positivo),
             prazo_desligamento_s=inteiro(
-                "PRAZO_DESLIGAMENTO_SEGUNDOS", 100, lambda v: v >= 0, "não pode ser negativo"
+                "PRAZO_DESLIGAMENTO_SEGUNDOS", 90, lambda v: v >= 0, "não pode ser negativo"
             ),
             visibilidade_s=inteiro(
                 "VISIBILIDADE_SEGUNDOS",

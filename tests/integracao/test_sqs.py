@@ -79,3 +79,29 @@ def test_publica_envelope_no_corpo_e_tipo_nos_atributos(sqs: object) -> None:
     assert json.loads(recebida["Body"])["eventType"] == "VideoProcessado"
     assert recebida["MessageAttributes"]["eventType"]["StringValue"] == "VideoProcessado"
     assert recebida["MessageAttributes"]["schemaVersion"]["StringValue"] == "1"
+
+
+class ClienteQueRegistra:
+    def __init__(self) -> None:
+        self.parametros: dict[str, object] = {}
+
+    def receive_message(self, **parametros: object) -> dict[str, object]:
+        self.parametros = parametros
+        return {}
+
+
+def test_aplica_a_visibilidade_ja_no_recebimento() -> None:
+    cliente = ClienteQueRegistra()
+
+    FilaSqs(cliente, "url", visibilidade_s=300).receber(maximo=2, espera_s=20)  # type: ignore[arg-type]
+
+    assert cliente.parametros["VisibilityTimeout"] == 300
+    assert cliente.parametros["WaitTimeSeconds"] == 20
+
+
+def test_sem_visibilidade_configurada_usa_a_da_fila() -> None:
+    cliente = ClienteQueRegistra()
+
+    FilaSqs(cliente, "url").receber(maximo=1, espera_s=0)  # type: ignore[arg-type]
+
+    assert "VisibilityTimeout" not in cliente.parametros

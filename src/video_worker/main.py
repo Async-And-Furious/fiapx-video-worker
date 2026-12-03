@@ -30,7 +30,7 @@ Executor = Callable[[Configuracao, threading.Event], None]
 def montar_e_consumir(config: Configuracao, parar: threading.Event) -> None:
     sqs = cliente_sqs(config.regiao_aws, config.espera_long_polling_s)
     consumidor = ConsumidorDeJobs(
-        fila=FilaSqs(sqs, config.fila_jobs_url),
+        fila=FilaSqs(sqs, config.fila_jobs_url, visibilidade_s=config.visibilidade_s),
         publicador=PublicadorSqs(sqs, config.fila_resultados_url),
         processador=ProcessadorPendente(),
         opcoes=OpcoesDoConsumidor(
