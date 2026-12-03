@@ -7,22 +7,40 @@ from video_worker.domain.eventos import Envelope
 
 if TYPE_CHECKING:
     from mypy_boto3_sqs import SQSClient
+    from mypy_boto3_sqs.literals import MessageSystemAttributeNameType
 
 LIMITE_SQS_POR_RECEBIMENTO = 10
 
 
 class FilaSqs:
-    def __init__(self, cliente: SQSClient, url: str) -> None:
+    def __init__(self, cliente: SQSClient, url: str, visibilidade_s: int | None = None) -> None:
+        """``visibilidade_s``: aplicada já no recebimento, sem depender do padrão da fila.
+
+        Sem isso, numa fila com o padrão de 30 s a mensagem voltaria a ficar visível antes
+        do primeiro heartbeat, e outro pod pegaria o mesmo vídeo.
+        """
         self._cliente = cliente
         self._url = url
+        self._visibilidade_s = visibilidade_s
 
     def receber(self, maximo: int, espera_s: int) -> list[Mensagem]:
-        resposta = self._cliente.receive_message(
-            QueueUrl=self._url,
-            MaxNumberOfMessages=max(1, min(maximo, LIMITE_SQS_POR_RECEBIMENTO)),
-            WaitTimeSeconds=espera_s,
-            MessageSystemAttributeNames=["ApproximateReceiveCount"],
-        )
+        maximo = max(1, min(maximo, LIMITE_SQS_POR_RECEBIMENTO))
+        atributos: list[MessageSystemAttributeNameType] = ["ApproximateReceiveCount"]
+        if self._visibilidade_s is None:
+            resposta = self._cliente.receive_message(
+                QueueUrl=self._url,
+                MaxNumberOfMessages=maximo,
+                WaitTimeSeconds=espera_s,
+                MessageSystemAttributeNames=atributos,
+            )
+        else:
+            resposta = self._cliente.receive_message(
+                QueueUrl=self._url,
+                MaxNumberOfMessages=maximo,
+                WaitTimeSeconds=espera_s,
+                MessageSystemAttributeNames=atributos,
+                VisibilityTimeout=self._visibilidade_s,
+            )
         return [
             Mensagem(
                 message_id=item["MessageId"],

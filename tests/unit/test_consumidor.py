@@ -99,11 +99,12 @@ def test_sem_heartbeat_o_mesmo_job_seria_entregue_de_novo() -> None:
         esperar(lambda: fila.recebimentos(message_id) >= 2)
 
 
-def test_sigterm_no_meio_do_job_nao_apaga_e_a_mensagem_reaparece() -> None:
-    fila = FilaEmMemoria(visibilidade_padrao_s=0.5)
+def test_sigterm_no_meio_do_job_nao_apaga_e_a_mensagem_volta_na_hora() -> None:
+    # Visibilidade longa: só a devolução explícita faz a mensagem reaparecer logo.
+    fila = FilaEmMemoria(visibilidade_padrao_s=60)
     message_id = fila.enviar(solicitacao_json())
     processador = ProcessadorLento(duracao_s=30)
-    config = opcoes(concorrencia=1, visibilidade_s=1, prazo_desligamento_s=0.2)
+    config = opcoes(concorrencia=1, visibilidade_s=60, prazo_desligamento_s=0.2)
     consumidor = ConsumidorDeJobs(fila, PublicadorEmMemoria(), processador, config)
 
     with rodando(consumidor):
@@ -112,7 +113,62 @@ def test_sigterm_no_meio_do_job_nao_apaga_e_a_mensagem_reaparece() -> None:
 
     assert processador.processados == []
     assert not fila.apagada(message_id)
-    esperar(lambda: fila.visivel(message_id), timeout=3)
+    assert fila.visivel(message_id)
+
+
+def test_prazo_de_desligamento_conta_a_partir_do_sinal() -> None:
+    """SIGTERM no meio de um long polling não pode somar a espera do polling ao prazo."""
+    fila = FilaEmMemoria()
+    fila.enviar(solicitacao_json())
+    parar = threading.Event()
+    processador = ProcessadorLento(duracao_s=30)
+    receber_original = fila.receber
+    momento_do_sinal: list[float] = []
+
+    def long_polling(maximo: int, espera_s: int) -> list[Mensagem]:
+        mensagens = receber_original(maximo, espera_s)
+        if not mensagens and not momento_do_sinal:
+            momento_do_sinal.append(time.monotonic())
+            parar.set()
+            time.sleep(1.0)  # o sinal chegou no meio da espera do ReceiveMessage
+        return mensagens
+
+    fila.receber = long_polling  # type: ignore[method-assign]
+    config = opcoes(concorrencia=2, prazo_desligamento_s=1.2)
+    consumidor = ConsumidorDeJobs(fila, PublicadorEmMemoria(), processador, config)
+
+    consumidor.executar(parar)
+
+    # 1,2 s de prazo contados do sinal; sem isso seriam 1 s de polling + 1,2 s.
+    assert time.monotonic() - momento_do_sinal[0] < 1.9
+
+
+def test_job_que_ignora_o_cancelamento_nao_trava_o_desligamento(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("video_worker.application.consumidor.ESPERA_APOS_CANCELAR_S", 0.2)
+    fila = FilaEmMemoria()
+    message_id = fila.enviar(solicitacao_json())
+    liberar = threading.Event()
+    iniciado = threading.Event()
+
+    class ProcessadorTeimoso:
+        def processar(self, _solicitacao: object, _cancelar: threading.Event) -> None:
+            iniciado.set()
+            liberar.wait(10)  # simula um upload ao S3 que não olha o cancelamento
+
+    consumidor = ConsumidorDeJobs(
+        fila, PublicadorEmMemoria(), ProcessadorTeimoso(), opcoes(prazo_desligamento_s=0.1)
+    )
+    try:
+        inicio = time.monotonic()
+        with rodando(consumidor):
+            assert iniciado.wait(5)
+        assert time.monotonic() - inicio < 3
+        assert "jobs não terminaram após o cancelamento" in caplog.text
+        assert not fila.apagada(message_id)
+    finally:
+        liberar.set()
 
 
 def test_sigterm_espera_o_job_que_termina_dentro_do_prazo() -> None:

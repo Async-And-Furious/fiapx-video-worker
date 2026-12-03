@@ -12,7 +12,7 @@ def test_carrega_obrigatorias_e_aplica_padroes_da_adr_0003(ambiente: dict[str, s
     assert config.visibilidade_s == 300
     assert config.intervalo_heartbeat_s == 60
     assert config.espera_long_polling_s == 20
-    assert config.prazo_desligamento_s == 100
+    assert config.prazo_desligamento_s == 90
     assert config.duracao_maxima_video_s == 900
     assert config.timeout_ffmpeg_s == 600
     assert config.nivel_log == "INFO"

@@ -84,3 +84,17 @@ def test_rejeita_chave_que_e_so_o_prefixo() -> None:
 
     with pytest.raises(MensagemInvalida):
         SolicitacaoDeProcessamento.do_json(corpo)
+
+
+def test_video_id_em_maiusculas_e_aceito_e_preservado() -> None:
+    video_id = str(uuid.uuid4()).upper()
+
+    solicitacao = SolicitacaoDeProcessamento.do_json(solicitacao_json(video_id))
+
+    assert solicitacao.video_id == video_id
+    assert processamento_iniciado(solicitacao, 1).video_id == video_id
+
+
+def test_video_id_que_nao_e_texto_e_recusado() -> None:
+    with pytest.raises(MensagemInvalida, match="não é um UUID"):
+        SolicitacaoDeProcessamento.do_json(solicitacao_json(videoId=123))
