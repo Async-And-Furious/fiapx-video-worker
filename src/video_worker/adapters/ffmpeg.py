@@ -24,6 +24,10 @@ ESPERA_APOS_TERMINATE_S = 5.0
 LIMITE_STDERR = 2000
 
 
+class ProcessoInterrompido(RuntimeError):
+    """O ffmpeg/ffprobe morreu por sinal (ex.: OOM killer). Não é culpa do vídeo: passageiro."""
+
+
 class ExtratorFfmpeg:
     def __init__(
         self,
@@ -37,7 +41,12 @@ class ExtratorFfmpeg:
         self._ffmpeg = ffmpeg
         self._ffprobe = ffprobe
 
-    def duracao_s(self, video: Path, cancelar: threading.Event) -> float:
+    def duracao_s(self, video: Path, cancelar: threading.Event) -> float | None:
+        """Duração do vídeo, ou ``None`` se o container não a informa.
+
+        WebM gravado pelo navegador (MediaRecorder) e alguns MKV não têm duração no
+        cabeçalho: o ffprobe imprime ``N/A``, mas o ffmpeg extrai os frames normalmente.
+        """
         saida = self._executar(
             [
                 self._ffprobe,
@@ -52,15 +61,22 @@ class ExtratorFfmpeg:
             self._timeout_ffprobe_s,
             cancelar,
         )
+        texto = saida.strip()
+        if texto in {"", "N/A"}:
+            return None
         try:
-            duracao = float(saida.strip())
+            duracao = float(texto)
         except ValueError as erro:
-            raise VideoInvalido(f"ffprobe não informou a duração: {saida.strip()!r}") from erro
+            raise VideoInvalido(f"ffprobe não informou a duração: {texto!r}") from erro
         if duracao <= 0:
             raise VideoInvalido(f"duração inválida: {duracao}")
         return duracao
 
-    def extrair(self, video: Path, pasta: Path, cancelar: threading.Event) -> list[Path]:
+    def extrair(
+        self, video: Path, pasta: Path, cancelar: threading.Event, limite_s: int | None = None
+    ) -> list[Path]:
+        # -t: nunca lê além do limite, mesmo quando a duração era desconhecida (N/A).
+        limite = [] if limite_s is None else ["-t", str(limite_s)]
         self._executar(
             [
                 self._ffmpeg,
@@ -70,6 +86,7 @@ class ExtratorFfmpeg:
                 "error",
                 "-i",
                 str(video),
+                *limite,
                 "-vf",
                 f"fps={FRAMES_POR_SEGUNDO}",
                 "-y",
@@ -104,6 +121,15 @@ class ExtratorFfmpeg:
                         raise TempoEsgotado(f"{programa} passou de {timeout_s:.0f} s") from None
             stderr.seek(0)
             erro = stderr.read().decode("utf-8", "replace")[-LIMITE_STDERR:]
+            if processo.returncode < 0:
+                # Morte por sinal (SIGKILL do OOM killer, por exemplo): tentar de novo pode dar
+                # certo em outro momento ou em outro pod.
+                logger.warning(
+                    "%s morto por sinal",
+                    programa,
+                    extra={"codigo_saida": processo.returncode, "stderr": erro},
+                )
+                raise ProcessoInterrompido(f"{programa} morto pelo sinal {-processo.returncode}")
             if processo.returncode != 0:
                 # O stderr só vai para o log; o motivo enviado ao usuário é genérico (#24).
                 logger.warning(

@@ -53,10 +53,14 @@ class ArmazenamentoDeArquivos(Protocol):
 
 
 class ExtratorDeFrames(Protocol):
-    def duracao_s(self, video: Path, cancelar: threading.Event) -> float: ...
+    def duracao_s(self, video: Path, cancelar: threading.Event) -> float | None:
+        """Duração em segundos, ou ``None`` se o arquivo não a informa."""
+        ...
 
-    def extrair(self, video: Path, pasta: Path, cancelar: threading.Event) -> list[Path]:
-        """Extrai 1 frame por segundo em ``pasta`` e devolve os arquivos em ordem."""
+    def extrair(
+        self, video: Path, pasta: Path, cancelar: threading.Event, limite_s: int | None = None
+    ) -> list[Path]:
+        """Extrai 1 frame por segundo em ``pasta``, até ``limite_s``, e devolve os arquivos."""
         ...
 
 

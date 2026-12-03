@@ -1,4 +1,5 @@
 import shutil
+import subprocess
 import threading
 from pathlib import Path
 
@@ -37,3 +38,35 @@ def test_arquivo_corrompido_com_extensao_aceita_e_video_invalido(tmp_path: Path)
         extrator.duracao_s(corrompido, threading.Event())
     with pytest.raises(VideoInvalido):
         extrator.extrair(corrompido, tmp_path, threading.Event())
+
+
+def test_webm_sem_duracao_no_cabecalho_ainda_gera_os_frames(tmp_path: Path) -> None:
+    """WebM gravado em fluxo (como o MediaRecorder do navegador) não tem duração no container."""
+    webm = tmp_path / "gravado.webm"
+    with webm.open("wb") as saida:
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=5:size=160x120:rate=10",
+                "-c:v",
+                "libvpx",
+                "-f",
+                "webm",
+                "pipe:1",
+            ],
+            stdout=saida,
+            check=True,
+            timeout=60,
+        )
+    extrator = ExtratorFfmpeg(timeout_s=60)
+    pasta = tmp_path / "frames"
+    pasta.mkdir()
+
+    assert extrator.duracao_s(webm, threading.Event()) is None
+    assert len(extrator.extrair(webm, pasta, threading.Event(), limite_s=900)) == 5
