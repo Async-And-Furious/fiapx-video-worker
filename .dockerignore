@@ -1,0 +1,15 @@
+.git
+.github
+.venv
+.mypy_cache
+.ruff_cache
+.pytest_cache
+**/__pycache__
+coverage.xml
+.coverage
+htmlcov
+tests
+k8s
+docs
+*.md
+!README.md
