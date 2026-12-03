@@ -1,0 +1,156 @@
+"""Envelope e eventos trocados com a video-api.
+
+Contratos em ``fiapx-video-api/docs/architecture/event-catalog.md`` e
+``docs/contracts/events/*.v1.schema.json``.
+"""
+
+import json
+import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any
+
+
+class TipoEvento(StrEnum):
+    VIDEO_PROCESSAMENTO_SOLICITADO = "VideoProcessamentoSolicitado"
+    VIDEO_PROCESSAMENTO_INICIADO = "VideoProcessamentoIniciado"
+    VIDEO_PROCESSADO = "VideoProcessado"
+    VIDEO_FALHOU = "VideoFalhou"
+
+
+VERSAO_SCHEMA = 1
+
+
+class MensagemInvalida(ValueError):
+    """O corpo da mensagem não segue o contrato. Não adianta tentar de novo."""
+
+
+def _agora() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+@dataclass(frozen=True, slots=True)
+class Envelope:
+    event_type: TipoEvento
+    video_id: str
+    user_id: str
+    payload: Mapping[str, Any]
+    schema_version: int = VERSAO_SCHEMA
+    event_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    occurred_at: str = field(default_factory=_agora)
+
+    def para_json(self) -> str:
+        return json.dumps(
+            {
+                "eventId": self.event_id,
+                "eventType": str(self.event_type),
+                "schemaVersion": self.schema_version,
+                "videoId": self.video_id,
+                "userId": self.user_id,
+                "occurredAt": self.occurred_at,
+                "payload": dict(self.payload),
+            },
+            ensure_ascii=False,
+        )
+
+    @classmethod
+    def do_json(cls, corpo: str) -> Envelope:
+        try:
+            dados = json.loads(corpo)
+        except json.JSONDecodeError as erro:
+            raise MensagemInvalida(f"corpo não é JSON: {erro.msg}") from erro
+        if not isinstance(dados, dict):
+            raise MensagemInvalida("corpo não é um objeto JSON")
+        faltando = [
+            campo
+            for campo in (
+                "eventId",
+                "eventType",
+                "schemaVersion",
+                "videoId",
+                "userId",
+                "occurredAt",
+                "payload",
+            )
+            if campo not in dados
+        ]
+        if faltando:
+            raise MensagemInvalida(f"campos ausentes no envelope: {', '.join(faltando)}")
+        try:
+            tipo = TipoEvento(dados["eventType"])
+        except ValueError as erro:
+            raise MensagemInvalida(f"eventType desconhecido: {dados['eventType']!r}") from erro
+        if not isinstance(dados["payload"], dict):
+            raise MensagemInvalida("payload deve ser um objeto")
+        if not isinstance(dados["schemaVersion"], int):
+            raise MensagemInvalida("schemaVersion deve ser inteiro")
+        video_id = _uuid(dados["videoId"], "videoId")
+        user_id = dados["userId"]
+        if not isinstance(user_id, str) or not user_id.strip():
+            raise MensagemInvalida("userId ausente")
+        return cls(
+            event_type=tipo,
+            video_id=video_id,
+            user_id=user_id,
+            payload=dados["payload"],
+            schema_version=dados["schemaVersion"],
+            event_id=str(dados["eventId"]),
+            occurred_at=str(dados["occurredAt"]),
+        )
+
+
+def _uuid(valor: object, campo: str) -> str:
+    """Valida que é um UUID, mas devolve a string como veio.
+
+    Normalizar (minúsculas, sem chaves) faria o ``videoId`` divergir da ``chaveVideo`` e
+    dos eventos que a video-api espera de volta.
+    """
+    if not isinstance(valor, str):
+        raise MensagemInvalida(f"{campo} não é um UUID: {valor!r}")
+    try:
+        uuid.UUID(valor)
+    except ValueError as erro:
+        raise MensagemInvalida(f"{campo} não é um UUID: {valor!r}") from erro
+    return valor
+
+
+@dataclass(frozen=True, slots=True)
+class SolicitacaoDeProcessamento:
+    """Payload de ``VideoProcessamentoSolicitado`` v1, já validado."""
+
+    video_id: str
+    user_id: str
+    chave_video: str
+
+    @classmethod
+    def do_envelope(cls, envelope: Envelope) -> SolicitacaoDeProcessamento:
+        if envelope.event_type is not TipoEvento.VIDEO_PROCESSAMENTO_SOLICITADO:
+            raise MensagemInvalida(f"evento inesperado na fila de jobs: {envelope.event_type}")
+        if envelope.schema_version != VERSAO_SCHEMA:
+            raise MensagemInvalida(f"schemaVersion não suportada: {envelope.schema_version}")
+        chave = envelope.payload.get("chaveVideo")
+        prefixo = f"videos/{envelope.user_id}/{envelope.video_id}/"
+        # A chave precisa ser do próprio vídeo: impede que uma mensagem aponte para o
+        # arquivo de outro usuário ou para fora de videos/ (layout da fiapx-video-api#4).
+        if (
+            not isinstance(chave, str)
+            or not chave.startswith(prefixo)
+            or len(chave) == len(prefixo)
+        ):
+            raise MensagemInvalida(f"chaveVideo fora do layout {prefixo}<arquivo>: {chave!r}")
+        return cls(video_id=envelope.video_id, user_id=envelope.user_id, chave_video=chave)
+
+    @classmethod
+    def do_json(cls, corpo: str) -> SolicitacaoDeProcessamento:
+        return cls.do_envelope(Envelope.do_json(corpo))
+
+
+def processamento_iniciado(solicitacao: SolicitacaoDeProcessamento, tentativa: int) -> Envelope:
+    return Envelope(
+        event_type=TipoEvento.VIDEO_PROCESSAMENTO_INICIADO,
+        video_id=solicitacao.video_id,
+        user_id=solicitacao.user_id,
+        payload={"tentativa": tentativa},
+    )

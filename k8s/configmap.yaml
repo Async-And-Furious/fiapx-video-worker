@@ -18,11 +18,13 @@ data:
   VISIBILIDADE_SEGUNDOS: "300"
   INTERVALO_HEARTBEAT_SEGUNDOS: "60"
   ESPERA_LONG_POLLING_SEGUNDOS: "20"
-  # Menor que terminationGracePeriodSeconds (120 s) do Deployment, com folga para encerrar.
-  PRAZO_DESLIGAMENTO_SEGUNDOS: "100"
+  # Contado a partir do SIGTERM. 90 s + 10 s após cancelar + folga < 120 s do Deployment.
+  PRAZO_DESLIGAMENTO_SEGUNDOS: "90"
   DURACAO_MAXIMA_VIDEO_SEGUNDOS: "900"
   TIMEOUT_FFMPEG_SEGUNDOS: "600"
   DIRETORIO_TEMPORARIO: "/tmp/video-worker"
+  # Pendência do épico fiapx-video-api#20; "false" desliga sem mudar código.
+  PUBLICAR_PROCESSAMENTO_INICIADO: "true"
   NEW_RELIC_APP_NAME: "fiapx-video-worker-hml"
   NEW_RELIC_LOG: "stdout"
   NEW_RELIC_DISTRIBUTED_TRACING_ENABLED: "true"
