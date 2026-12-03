@@ -1,0 +1,86 @@
+import json
+import uuid
+
+import pytest
+
+from tests.mensagens import USER_ID, solicitacao_json
+from video_worker.domain.eventos import (
+    Envelope,
+    MensagemInvalida,
+    SolicitacaoDeProcessamento,
+    TipoEvento,
+    processamento_iniciado,
+)
+
+
+def test_le_a_solicitacao_do_contrato_v1() -> None:
+    video_id = str(uuid.uuid4())
+
+    solicitacao = SolicitacaoDeProcessamento.do_json(solicitacao_json(video_id))
+
+    assert solicitacao.video_id == video_id
+    assert solicitacao.user_id == USER_ID
+    assert solicitacao.chave_video == f"videos/{USER_ID}/{video_id}/video.mp4"
+
+
+def test_envelope_ida_e_volta_preserva_os_campos() -> None:
+    original = Envelope(TipoEvento.VIDEO_PROCESSADO, str(uuid.uuid4()), "u", {"qtdFrames": 3})
+
+    lido = Envelope.do_json(original.para_json())
+
+    assert lido == original
+    dados = json.loads(original.para_json())
+    assert set(dados) == {
+        "eventId",
+        "eventType",
+        "schemaVersion",
+        "videoId",
+        "userId",
+        "occurredAt",
+        "payload",
+    }
+    assert dados["occurredAt"].endswith("Z")
+
+
+def test_processamento_iniciado_leva_a_tentativa() -> None:
+    solicitacao = SolicitacaoDeProcessamento.do_json(solicitacao_json())
+
+    evento = processamento_iniciado(solicitacao, tentativa=3)
+
+    assert evento.event_type is TipoEvento.VIDEO_PROCESSAMENTO_INICIADO
+    assert evento.video_id == solicitacao.video_id
+    assert evento.user_id == solicitacao.user_id
+    assert evento.payload == {"tentativa": 3}
+
+
+@pytest.mark.parametrize(
+    ("corpo", "trecho"),
+    [
+        ("não é json", "não é JSON"),
+        ("[1, 2]", "não é um objeto"),
+        (json.dumps({"eventType": "VideoProcessamentoSolicitado"}), "campos ausentes"),
+        (solicitacao_json(eventType="Outro"), "eventType desconhecido"),
+        (solicitacao_json(eventType="VideoProcessado"), "evento inesperado"),
+        (solicitacao_json(schemaVersion=2), "schemaVersion não suportada"),
+        (solicitacao_json(schemaVersion="1"), "deve ser inteiro"),
+        (solicitacao_json(videoId="abc"), "não é um UUID"),
+        (solicitacao_json(userId=" "), "userId ausente"),
+        (solicitacao_json(payload=[]), "payload deve ser um objeto"),
+        (solicitacao_json(payload={}), "chaveVideo fora do layout"),
+        (
+            solicitacao_json(payload={"chaveVideo": "videos/outro-usuario/x/v.mp4"}),
+            "fora do layout",
+        ),
+    ],
+)
+def test_rejeita_mensagem_fora_do_contrato(corpo: str, trecho: str) -> None:
+    with pytest.raises(MensagemInvalida, match=trecho):
+        SolicitacaoDeProcessamento.do_json(corpo)
+
+
+def test_rejeita_chave_que_e_so_o_prefixo() -> None:
+    video_id = str(uuid.uuid4())
+    corpo = solicitacao_json(video_id, payload={"chaveVideo": f"videos/{USER_ID}/{video_id}/"})
+
+    with pytest.raises(MensagemInvalida):
+        SolicitacaoDeProcessamento.do_json(corpo)

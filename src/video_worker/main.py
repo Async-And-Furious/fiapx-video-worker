@@ -4,11 +4,19 @@ import logging
 import os
 import sys
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
+from video_worker.adapters.aws import cliente_sqs
 from video_worker.adapters.logs import configurar_logs
-from video_worker.adapters.observabilidade import encerrar_new_relic, iniciar_new_relic
+from video_worker.adapters.observabilidade import (
+    encerrar_new_relic,
+    iniciar_new_relic,
+    tarefa_em_background,
+)
 from video_worker.adapters.sinais import instalar_tratador_de_desligamento
+from video_worker.adapters.sqs import FilaSqs, PublicadorSqs
+from video_worker.application.consumidor import ConsumidorDeJobs, OpcoesDoConsumidor
+from video_worker.application.processador_pendente import ProcessadorPendente
 from video_worker.configuracao import Configuracao, ErroDeConfiguracao
 
 logger = logging.getLogger("video_worker")
@@ -16,8 +24,33 @@ logger = logging.getLogger("video_worker")
 SAIDA_OK = 0
 SAIDA_CONFIGURACAO_INVALIDA = 2
 
+Executor = Callable[[Configuracao, threading.Event], None]
 
-def main(env: Mapping[str, str] | None = None, parar: threading.Event | None = None) -> int:
+
+def montar_e_consumir(config: Configuracao, parar: threading.Event) -> None:
+    sqs = cliente_sqs(config.regiao_aws, config.espera_long_polling_s)
+    consumidor = ConsumidorDeJobs(
+        fila=FilaSqs(sqs, config.fila_jobs_url),
+        publicador=PublicadorSqs(sqs, config.fila_resultados_url),
+        processador=ProcessadorPendente(),
+        opcoes=OpcoesDoConsumidor(
+            concorrencia=config.concorrencia,
+            visibilidade_s=config.visibilidade_s,
+            intervalo_heartbeat_s=config.intervalo_heartbeat_s,
+            espera_long_polling_s=config.espera_long_polling_s,
+            prazo_desligamento_s=config.prazo_desligamento_s,
+            publicar_iniciado=config.publicar_processamento_iniciado,
+        ),
+        tarefa=tarefa_em_background,
+    )
+    consumidor.executar(parar)
+
+
+def main(
+    env: Mapping[str, str] | None = None,
+    parar: threading.Event | None = None,
+    executar: Executor = montar_e_consumir,
+) -> int:
     ambiente = os.environ if env is None else env
     configurar_logs("INFO")
     try:
@@ -40,10 +73,7 @@ def main(env: Mapping[str, str] | None = None, parar: threading.Event | None = N
         },
     )
     try:
-        # O consumo da fila entra na fiapx-video-api#22; por ora o processo só aguarda o sinal.
-        # wait com timeout: mantém a thread principal responsiva aos sinais em qualquer plataforma.
-        while not parar.wait(timeout=1.0):
-            pass
+        executar(config, parar)
     finally:
         encerrar_new_relic()
         logger.info("worker encerrado")

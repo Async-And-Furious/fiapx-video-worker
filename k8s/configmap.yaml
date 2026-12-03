@@ -23,6 +23,8 @@ data:
   DURACAO_MAXIMA_VIDEO_SEGUNDOS: "900"
   TIMEOUT_FFMPEG_SEGUNDOS: "600"
   DIRETORIO_TEMPORARIO: "/tmp/video-worker"
+  # Pendência do épico fiapx-video-api#20; "false" desliga sem mudar código.
+  PUBLICAR_PROCESSAMENTO_INICIADO: "true"
   NEW_RELIC_APP_NAME: "fiapx-video-worker-hml"
   NEW_RELIC_LOG: "stdout"
   NEW_RELIC_DISTRIBUTED_TRACING_ENABLED: "true"

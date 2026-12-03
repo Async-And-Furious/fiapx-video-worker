@@ -46,6 +46,7 @@ def test_lista_todas_as_obrigatorias_ausentes() -> None:
         ("PRAZO_DESLIGAMENTO_SEGUNDOS", "-1", "negativo"),
         ("LOG_LEVEL", "verboso", "LOG_LEVEL inválido"),
         ("INTERVALO_HEARTBEAT_SEGUNDOS", "300", "menor que VISIBILIDADE_SEGUNDOS"),
+        ("PUBLICAR_PROCESSAMENTO_INICIADO", "talvez", "true ou false"),
     ],
 )
 def test_rejeita_valores_invalidos(
@@ -61,3 +62,12 @@ def test_valor_em_branco_usa_o_padrao(ambiente: dict[str, str]) -> None:
     ambiente["WORKER_CONCORRENCIA"] = "  "
 
     assert Configuracao.do_ambiente(ambiente).concorrencia == 2
+
+
+@pytest.mark.parametrize(("valor", "esperado"), [("false", False), ("0", False), ("TRUE", True)])
+def test_publicacao_do_iniciado_e_configuravel(
+    ambiente: dict[str, str], valor: str, esperado: bool
+) -> None:
+    ambiente["PUBLICAR_PROCESSAMENTO_INICIADO"] = valor
+
+    assert Configuracao.do_ambiente(ambiente).publicar_processamento_iniciado is esperado

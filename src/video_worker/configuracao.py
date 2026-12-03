@@ -28,6 +28,7 @@ class Configuracao:
     duracao_maxima_video_s: int = 900
     timeout_ffmpeg_s: int = 600
     diretorio_temporario: str = tempfile.gettempdir()
+    publicar_processamento_iniciado: bool = True
 
     @classmethod
     def do_ambiente(cls, env: Mapping[str, str]) -> Configuracao:
@@ -52,6 +53,17 @@ class Configuracao:
             if not valido(valor):
                 erros.append(f"{nome} {regra} (recebido: {valor})")
             return valor
+
+        def booleano(nome: str, padrao: bool) -> bool:
+            bruto = env.get(nome, "").strip().lower()
+            if not bruto:
+                return padrao
+            if bruto in {"true", "1", "sim"}:
+                return True
+            if bruto in {"false", "0", "nao", "não"}:
+                return False
+            erros.append(f"{nome} deve ser true ou false (recebido: {bruto!r})")
+            return padrao
 
         positivo = "deve ser maior que zero"
         config = cls(
@@ -85,6 +97,8 @@ class Configuracao:
             ),
             timeout_ffmpeg_s=inteiro("TIMEOUT_FFMPEG_SEGUNDOS", 600, lambda v: v > 0, positivo),
             diretorio_temporario=texto("DIRETORIO_TEMPORARIO", tempfile.gettempdir()),
+            # Pendência do épico fiapx-video-api#20: desligável sem mudar código.
+            publicar_processamento_iniciado=booleano("PUBLICAR_PROCESSAMENTO_INICIADO", True),
         )
         if config.nivel_log not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
             erros.append(f"LOG_LEVEL inválido (recebido: {config.nivel_log!r})")

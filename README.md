@@ -58,10 +58,28 @@ FILA_JOBS_URL=... FILA_JOBS_DLQ_URL=... FILA_RESULTADOS_URL=... BUCKET_ARQUIVOS=
 | `DURACAO_MAXIMA_VIDEO_SEGUNDOS` | `900` | Vídeo mais longo é erro permanente |
 | `TIMEOUT_FFMPEG_SEGUNDOS` | `600` | Timeout do ffmpeg |
 | `DIRETORIO_TEMPORARIO` | diretório temporário do SO | Onde ficam vídeo, frames e zip de cada job |
+| `PUBLICAR_PROCESSAMENTO_INICIADO` | `true` | Publica `VideoProcessamentoIniciado` ao aceitar um job (*best effort*) |
 | `NEW_RELIC_LICENSE_KEY` | — | Sem ela, o agente da New Relic fica desligado |
 | `NEW_RELIC_APP_NAME` | — | `fiapx-video-worker-hml` em HML |
 
 Configuração inválida: o processo registra o erro e sai com código `2`.
+
+## Consumo da fila
+
+- `ThreadPoolExecutor(max_workers=WORKER_CONCORRENCIA)`; o loop só chama o
+  `ReceiveMessage` quando há vaga e pede no máximo as vagas livres (até 10).
+- Long polling de 20 s. Ao aceitar um job, publica `VideoProcessamentoIniciado`
+  (*best effort*: se falhar, registra e segue).
+- Um *heartbeat* renova a visibilidade da mensagem a cada
+  `INTERVALO_HEARTBEAT_SEGUNDOS`, para outro pod não pegar o mesmo vídeo.
+- A mensagem só é apagada depois de o processador retornar (resultado publicado).
+  Falha no processamento: não apaga, e a mensagem volta à fila quando a
+  visibilidade expira.
+- **SIGTERM:** para de buscar; mensagens recebidas depois do sinal voltam na hora
+  (visibilidade 0); espera os jobs até `PRAZO_DESLIGAMENTO_SEGUNDOS`; os que não
+  terminam são cancelados (o ffmpeg é encerrado) e as mensagens deles não são
+  apagadas.
+- Todo log de job leva `video_id` e `message_id`.
 
 ## Imagem
 
@@ -89,6 +107,7 @@ Exceções do Trivy vão em `.trivyignore`, com justificativa e data de revisão
 |---|---|---|---|
 | `SONAR_TOKEN` | secret | repositório | Projeto `Async-And-Furious_fiapx-video-worker` no SonarCloud |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | secret | environment `hml` | Push no ECR e acesso ao EKS (o session token é opcional) |
+| `PUBLICAR_PROCESSAMENTO_INICIADO` | `true` | Publica `VideoProcessamentoIniciado` ao aceitar um job (*best effort*) |
 | `NEW_RELIC_LICENSE_KEY` | secret | environment `hml` | Agente da New Relic (opcional) |
 | `EKS_CLUSTER_NAME` | variável | environment `hml` | Nome do cluster (fiapx-infra #9) |
 | `BUCKET_ARQUIVOS` | variável | environment `hml` | Bucket de vídeos e zips (fiapx-infra #10) |

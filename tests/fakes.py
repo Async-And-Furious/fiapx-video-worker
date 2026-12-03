@@ -1,0 +1,129 @@
+"""Dublês das portas, com a semântica de visibilidade do SQS."""
+
+import itertools
+import threading
+import time
+from dataclasses import dataclass, field
+
+from video_worker.application.portas import JobCancelado, Mensagem
+from video_worker.domain.eventos import Envelope, SolicitacaoDeProcessamento
+
+
+@dataclass
+class _Registro:
+    message_id: str
+    corpo: str
+    visivel_em: float = 0.0
+    recebimentos: int = 0
+    receipt_atual: str = ""
+    apagada: bool = False
+
+
+class FilaEmMemoria:
+    """Fila com visibility timeout: uma mensagem recebida some até a visibilidade expirar."""
+
+    def __init__(self, visibilidade_padrao_s: float = 30.0) -> None:
+        self.visibilidade_padrao_s = visibilidade_padrao_s
+        self._registros: dict[str, _Registro] = {}
+        self._receipts: dict[str, str] = {}
+        self._ids = itertools.count(1)
+        self._trava = threading.Lock()
+        self.pedidos_de_recebimento: list[int] = []
+
+    def enviar(self, corpo: str) -> str:
+        with self._trava:
+            message_id = f"m-{next(self._ids)}"
+            self._registros[message_id] = _Registro(message_id, corpo)
+            return message_id
+
+    def receber(self, maximo: int, espera_s: int) -> list[Mensagem]:
+        self.pedidos_de_recebimento.append(maximo)
+        limite = time.monotonic() + min(espera_s, 0.05)
+        while True:
+            with self._trava:
+                agora = time.monotonic()
+                visiveis = [
+                    r for r in self._registros.values() if not r.apagada and r.visivel_em <= agora
+                ][:maximo]
+                mensagens = []
+                for registro in visiveis:
+                    registro.recebimentos += 1
+                    registro.visivel_em = agora + self.visibilidade_padrao_s
+                    registro.receipt_atual = f"{registro.message_id}#{registro.recebimentos}"
+                    self._receipts[registro.receipt_atual] = registro.message_id
+                    mensagens.append(
+                        Mensagem(
+                            registro.message_id,
+                            registro.receipt_atual,
+                            registro.corpo,
+                            registro.recebimentos,
+                        )
+                    )
+            if mensagens or time.monotonic() >= limite:
+                return mensagens
+            time.sleep(0.005)
+
+    def _registro(self, mensagem: Mensagem) -> _Registro:
+        registro = self._registros[self._receipts[mensagem.receipt_handle]]
+        if registro.receipt_atual != mensagem.receipt_handle:
+            raise RuntimeError("ReceiptHandle expirado")
+        return registro
+
+    def apagar(self, mensagem: Mensagem) -> None:
+        with self._trava:
+            self._registro(mensagem).apagada = True
+
+    def alterar_visibilidade(self, mensagem: Mensagem, segundos: int) -> None:
+        with self._trava:
+            self._registro(mensagem).visivel_em = time.monotonic() + segundos
+
+    # ---- inspeção ----
+    def apagada(self, message_id: str) -> bool:
+        return self._registros[message_id].apagada
+
+    def recebimentos(self, message_id: str) -> int:
+        return self._registros[message_id].recebimentos
+
+    def visivel(self, message_id: str) -> bool:
+        registro = self._registros[message_id]
+        return not registro.apagada and registro.visivel_em <= time.monotonic()
+
+
+@dataclass
+class PublicadorEmMemoria:
+    eventos: list[Envelope] = field(default_factory=list)
+    falhar: bool = False
+
+    def publicar(self, evento: Envelope) -> None:
+        if self.falhar:
+            raise ConnectionError("SQS fora")
+        self.eventos.append(evento)
+
+
+class ProcessadorLento:
+    """Simula um job: dura ``duracao_s`` (ou até ser cancelado) e mede a concorrência."""
+
+    def __init__(self, duracao_s: float = 0.1, falhar: bool = False) -> None:
+        self.duracao_s = duracao_s
+        self.falhar = falhar
+        self.simultaneos = 0
+        self.maximo_simultaneos = 0
+        self.processados: list[str] = []
+        self.iniciados = threading.Event()
+        self._trava = threading.Lock()
+
+    def processar(self, solicitacao: SolicitacaoDeProcessamento, cancelar: threading.Event) -> None:
+        with self._trava:
+            self.simultaneos += 1
+            self.maximo_simultaneos = max(self.maximo_simultaneos, self.simultaneos)
+        self.iniciados.set()
+        try:
+            if cancelar.wait(self.duracao_s):
+                raise JobCancelado(solicitacao.video_id)
+            if self.falhar:
+                raise RuntimeError("falha simulada")
+            with self._trava:
+                self.processados.append(solicitacao.video_id)
+        finally:
+            with self._trava:
+                self.simultaneos -= 1
