@@ -9,6 +9,10 @@ nunca seria avisado. Para cada mensagem:
 - senão, publica ``VideoFalhou`` com ``TENTATIVAS_ESGOTADAS``;
 - e apaga a mensagem da DLQ.
 
+Se o próprio tratamento falhar (inclusive a consulta ao zip), a mensagem não é
+apagada: volta à DLQ com espera crescente (ADR-0003 §5). Publicar ``VideoFalhou``
+sem saber se o zip existe poderia deixar em ``ERRO`` um vídeo que terminou.
+
 Mensagem fora do contrato não tem a quem avisar: fica na DLQ para análise, escondida
 pelo máximo de visibilidade do SQS (12 h) para não ser relida a todo instante.
 """
@@ -82,14 +86,6 @@ class TratadorDaDlq:
         destino = chave_zip(solicitacao.user_id, solicitacao.video_id)
         try:
             frames = frames_do_zip_existente(self._armazenamento, destino)
-        except Exception:
-            # Não deixa o vídeo preso por não conseguir consultar o zip (ex.: 403 em zips/):
-            # segue como tentativas esgotadas.
-            logger.warning(
-                "falha ao consultar o zip; seguindo sem ele", extra=contexto, exc_info=True
-            )
-            frames = None
-        try:
             if frames is not None:
                 self._publicador.publicar(video_processado(solicitacao, destino, frames))
                 logger.info("zip já existia; VideoProcessado republicado pela DLQ", extra=contexto)

@@ -144,7 +144,7 @@ Todo vídeo termina em `CONCLUIDO` ou `ERRO`. A decisão fica em uma função s�
 | `403` no vídeo | passageiro: no HEAD não dá para separar "sem permissão" de credencial expirada | Volta à fila; se persistir, DLQ |
 | ffmpeg morto por sinal (OOM) | passageiro | Volta à fila |
 | S3/SQS fora, timeout de rede, erro inesperado | passageiro | Mensagem não é apagada; volta quando a visibilidade expira, até o `maxReceiveCount` |
-| Mensagem na DLQ de jobs | `TENTATIVAS_ESGOTADAS` | O consumidor da DLQ publica `VideoFalhou` (ou `VideoProcessado`, se o zip existir) e apaga. Se falhar, a mensagem volta com espera crescente (60 s, 120 s, ... até 12 h) |
+| Mensagem na DLQ de jobs | `TENTATIVAS_ESGOTADAS` | O consumidor da DLQ publica `VideoFalhou` (ou `VideoProcessado`, se o zip existir) e apaga. Se falhar (inclusive a consulta ao zip), não publica nada e a mensagem volta com espera crescente (60 s, 120 s, ... até 12 h) |
 | SIGTERM | cancelamento | Mensagem volta para a fila |
 
 `VideoFalhou` leva `{codigo, motivo}`; `motivo` é texto curto para o usuário, e o

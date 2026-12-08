@@ -98,3 +98,29 @@ def test_montar_e_consumir_liga_o_sqs_ao_consumidor(
 
     assert recebidas
     assert json.loads(str(recebidas[0]["Body"]))["eventType"] == "VideoProcessamentoIniciado"
+
+
+@pytest.mark.parametrize(("valor", "sobe"), [("false", False), ("true", True)])
+def test_consumir_dlq_liga_ou_desliga_o_tratador_da_dlq(
+    ambiente: dict[str, str], monkeypatch: pytest.MonkeyPatch, valor: str, sobe: bool
+) -> None:
+    for nome, credencial in {"AWS_ACCESS_KEY_ID": "t", "AWS_SECRET_ACCESS_KEY": "t"}.items():
+        monkeypatch.setenv(nome, credencial)
+    criados: list[object] = []
+
+    class TratadorFalso:
+        def __init__(self, *args: object) -> None:
+            criados.append(args)
+
+        def executar(self, parar: threading.Event) -> None:
+            parar.wait(5)
+
+    monkeypatch.setattr(modulo_main, "TratadorDaDlq", TratadorFalso)
+    ambiente |= {"CONSUMIR_DLQ": valor}
+    parar = threading.Event()
+    parar.set()  # o consumidor sai na hora; só interessa o que foi montado
+
+    with mock_aws():
+        modulo_main.montar_e_consumir(Configuracao.do_ambiente(ambiente), parar)
+
+    assert bool(criados) is sobe

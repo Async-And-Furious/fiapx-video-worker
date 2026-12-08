@@ -8,7 +8,8 @@
   a DLQ.
 - **Cancelado**: desligamento do pod; a mensagem também volta para a fila.
 
-``motivo`` vai para o usuário (e-mail e ``mensagem_erro``): curto e sem detalhe técnico.
+``MOTIVOS`` é a fonte única do texto que vai para o usuário (e-mail e
+``mensagem_erro``): curto e sem detalhe técnico.
 """
 
 from dataclasses import dataclass
@@ -38,10 +39,6 @@ class ErroDeProcessamento(Exception):
 
 class ErroPermanente(ErroDeProcessamento):
     codigo: CodigoDeErro = CodigoDeErro.VIDEO_INVALIDO
-
-    @property
-    def motivo(self) -> str:
-        return MOTIVOS[self.codigo]
 
 
 class VideoInvalido(ErroPermanente):
@@ -78,10 +75,6 @@ class TipoDeErro(StrEnum):
 class Classificacao:
     tipo: TipoDeErro
     codigo: CodigoDeErro | None = None
-
-    @property
-    def motivo(self) -> str | None:
-        return MOTIVOS[self.codigo] if self.codigo else None
 
 
 class Cancelamento(Exception):

@@ -1,9 +1,10 @@
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 
-from video_worker.adapters.ffmpeg import ProcessoInterrompido
+from video_worker.adapters.ffmpeg import ProcessoInterrompido, SemEspacoEmDisco
 from video_worker.application.portas import JobCancelado
 from video_worker.domain.erros import (
+    MOTIVOS,
     ArquivoAusente,
     CodigoDeErro,
     SemFrames,
@@ -29,9 +30,9 @@ def test_erros_do_video_sao_permanentes_com_codigo_e_motivo(
 
     assert classificacao.tipo is TipoDeErro.PERMANENTE
     assert classificacao.codigo is codigo
-    assert classificacao.motivo
+    assert classificacao.codigo is not None
     # Motivo curto, para o usuário, sem o detalhe técnico da exceção.
-    assert str(erro) not in classificacao.motivo
+    assert str(erro) not in MOTIVOS[classificacao.codigo]
 
 
 @pytest.mark.parametrize(
@@ -44,6 +45,7 @@ def test_erros_do_video_sao_permanentes_com_codigo_e_motivo(
         ClientError({"Error": {"Code": "InternalError"}}, "GetObject"),
         RuntimeError("inesperado"),
         ProcessoInterrompido("ffmpeg morto pelo sinal 9"),
+        SemEspacoEmDisco("ffmpeg sem espaço em disco"),
     ],
 )
 def test_qualquer_outro_erro_e_passageiro(erro: Exception) -> None:
@@ -51,7 +53,6 @@ def test_qualquer_outro_erro_e_passageiro(erro: Exception) -> None:
 
     assert classificacao.tipo is TipoDeErro.PASSAGEIRO
     assert classificacao.codigo is None
-    assert classificacao.motivo is None
 
 
 def test_desligamento_e_cancelamento() -> None:

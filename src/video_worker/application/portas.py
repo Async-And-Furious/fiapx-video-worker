@@ -47,7 +47,7 @@ class ProcessadorDeVideo(Protocol):
         self,
         solicitacao: SolicitacaoDeProcessamento,
         cancelar: threading.Event,
-        tentativa: int = 1,
+        tentativa: int,
     ) -> None: ...
 
 

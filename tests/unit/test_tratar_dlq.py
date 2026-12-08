@@ -1,5 +1,6 @@
 import threading
 import uuid
+from collections.abc import Mapping
 
 import pytest
 
@@ -10,7 +11,7 @@ from video_worker.application.tratar_dlq import VISIBILIDADE_MAXIMA_S, TratadorD
 from video_worker.domain.eventos import TipoEvento
 
 
-def receber_um(dlq: FilaEmMemoria):  # type: ignore[no-untyped-def]
+def receber_um(dlq: FilaEmMemoria) -> Mensagem:
     [mensagem] = dlq.receber(1, 0)
     return mensagem
 
@@ -80,24 +81,31 @@ def test_falha_ao_publicar_mantem_a_mensagem_na_dlq_com_espera_crescente(
     assert esperas == [60, 120]
 
 
-def test_falha_ao_consultar_o_zip_nao_impede_o_video_falhou() -> None:
-    dlq, publicador = FilaEmMemoria(), PublicadorEmMemoria()
-    message_id = dlq.enviar(solicitacao_json())
-    armazenamento = ArmazenamentoEmMemoria()
+def test_falha_ao_consultar_o_zip_nao_publica_nada_e_adia_a_mensagem(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Zip gravado, mas o HeadObject falha: não pode virar VideoFalhou (ADR-0003 §5)."""
+    dlq, publicador = FilaEmMemoria(visibilidade_padrao_s=0), PublicadorEmMemoria()
+    video_id = str(uuid.uuid4())
+    chave = f"zips/{USER_ID}/{video_id}.zip"
+    armazenamento = ArmazenamentoEmMemoria({chave: b"zip"})
+    armazenamento.metadados_gravados[chave] = {"frames": "12"}
+    message_id = dlq.enviar(solicitacao_json(video_id))
 
-    def sem_acesso(_chave: str) -> None:
-        raise PermissionError("403 em zips/")
+    def falha_no_head(_chave: str) -> Mapping[str, str] | None:
+        raise ConnectionError("InternalError no HeadObject")
 
-    armazenamento.metadados = sem_acesso  # type: ignore[method-assign,assignment]
+    monkeypatch.setattr(armazenamento, "metadados", falha_no_head)
 
     TratadorDaDlq(dlq, publicador, armazenamento).tratar(receber_um(dlq))
 
-    assert publicador.eventos[0].payload["codigo"] == "TENTATIVAS_ESGOTADAS"
-    assert dlq.apagada(message_id)
+    assert publicador.eventos == []
+    assert not dlq.apagada(message_id)
+    assert not dlq.visivel(message_id)  # adiada com espera crescente
 
 
 def test_falha_ao_esconder_mensagem_invalida_e_so_registrada(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dlq = FilaEmMemoria()
     dlq.enviar("lixo")
@@ -106,7 +114,7 @@ def test_falha_ao_esconder_mensagem_invalida_e_so_registrada(
     def falhar(*_: object) -> None:
         raise ConnectionError
 
-    dlq.alterar_visibilidade = falhar  # type: ignore[method-assign,assignment]
+    monkeypatch.setattr(dlq, "alterar_visibilidade", falhar)
     TratadorDaDlq(dlq, PublicadorEmMemoria(), ArmazenamentoEmMemoria()).tratar(mensagem)
 
     assert "falha ao adiar" in caplog.text
@@ -121,13 +129,13 @@ def test_loop_trata_as_mensagens_e_sobrevive_a_erro_de_recebimento(
     receber = dlq.receber
     chamadas = {"n": 0}
 
-    def receber_instavel(maximo: int, espera_s: int):  # type: ignore[no-untyped-def]
+    def receber_instavel(maximo: int, espera_s: int) -> list[Mensagem]:
         chamadas["n"] += 1
         if chamadas["n"] == 1:
             raise ConnectionError
         return receber(maximo, espera_s)
 
-    dlq.receber = receber_instavel  # type: ignore[method-assign]
+    monkeypatch.setattr(dlq, "receber", receber_instavel)
     parar = threading.Event()
     thread = threading.Thread(
         target=TratadorDaDlq(dlq, publicador, ArmazenamentoEmMemoria(), 0).executar, args=(parar,)
@@ -145,19 +153,19 @@ def test_loop_trata_as_mensagens_e_sobrevive_a_erro_de_recebimento(
     assert len(publicador.eventos) == 3
 
 
-def test_para_de_tratar_o_lote_quando_recebe_o_sinal() -> None:
+def test_para_de_tratar_o_lote_quando_recebe_o_sinal(monkeypatch: pytest.MonkeyPatch) -> None:
     dlq, publicador = FilaEmMemoria(), PublicadorEmMemoria()
     for _ in range(3):
         dlq.enviar(solicitacao_json())
     parar = threading.Event()
     receber = dlq.receber
 
-    def receber_e_parar(maximo: int, espera_s: int):  # type: ignore[no-untyped-def]
+    def receber_e_parar(maximo: int, espera_s: int) -> list[Mensagem]:
         mensagens = receber(maximo, espera_s)
         parar.set()
         return mensagens
 
-    dlq.receber = receber_e_parar  # type: ignore[method-assign]
+    monkeypatch.setattr(dlq, "receber", receber_e_parar)
     TratadorDaDlq(dlq, publicador, ArmazenamentoEmMemoria(), 0).executar(parar)
 
     assert publicador.eventos == []
