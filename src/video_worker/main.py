@@ -44,6 +44,7 @@ def main(env: Mapping[str, str] | None = None, parar: threading.Event | None = N
         # wait com timeout: mantém a thread principal responsiva aos sinais em qualquer plataforma.
         while not parar.wait(timeout=1.0):
             pass
+        logger.info("desligamento solicitado")
     finally:
         encerrar_new_relic()
         logger.info("worker encerrado")

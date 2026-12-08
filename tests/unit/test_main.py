@@ -35,4 +35,4 @@ def test_sobe_aguarda_o_sinal_e_encerra_limpo(
     assert codigo == modulo_main.SAIDA_OK
     mensagens = [json.loads(linha)["message"] for linha in capsys.readouterr().out.splitlines()]
     assert "worker iniciado" in mensagens
-    assert mensagens[-1] == "worker encerrado"
+    assert mensagens[-2:] == ["desligamento solicitado", "worker encerrado"]

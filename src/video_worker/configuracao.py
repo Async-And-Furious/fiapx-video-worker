@@ -18,7 +18,7 @@ class Configuracao:
     fila_jobs_dlq_url: str
     fila_resultados_url: str
     bucket: str
-    regiao_aws: str = "us-east-1"
+    regiao_aws: str = "us-east-2"
     nivel_log: str = "INFO"
     concorrencia: int = 2
     prazo_desligamento_s: int = 100
@@ -59,7 +59,7 @@ class Configuracao:
             fila_jobs_dlq_url=texto("FILA_JOBS_DLQ_URL"),
             fila_resultados_url=texto("FILA_RESULTADOS_URL"),
             bucket=texto("BUCKET_ARQUIVOS"),
-            regiao_aws=texto("AWS_REGION", "us-east-1"),
+            regiao_aws=texto("AWS_REGION", "us-east-2"),
             nivel_log=texto("LOG_LEVEL", "INFO").upper(),
             concorrencia=inteiro("WORKER_CONCORRENCIA", 2, lambda v: v > 0, positivo),
             prazo_desligamento_s=inteiro(
