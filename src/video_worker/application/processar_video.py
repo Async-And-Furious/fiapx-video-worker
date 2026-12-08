@@ -41,14 +41,14 @@ class ProcessarVideo:
         self._diretorio_temporario = diretorio_temporario
 
     def processar(self, solicitacao: SolicitacaoDeProcessamento, cancelar: threading.Event) -> None:
-        contexto = {"video_id": solicitacao.video_id}
+        contexto = {"video_id": solicitacao.video_id, "user_id": solicitacao.user_id}
         destino = chave_zip(solicitacao.user_id, solicitacao.video_id)
         with tempfile.TemporaryDirectory(
             prefix=f"job-{solicitacao.video_id}-", dir=self._diretorio_temporario
         ) as diretorio:
             pasta = Path(diretorio)
             video = pasta / nome_local_do_video(solicitacao.chave_video)
-            self._armazenamento.baixar(solicitacao.chave_video, video)
+            self._armazenamento.baixar(solicitacao.chave_video, video, cancelar)
             logger.info("vídeo baixado", extra={**contexto, "bytes": video.stat().st_size})
 
             maximo = self._duracao_maxima_s

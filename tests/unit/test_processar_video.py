@@ -8,6 +8,8 @@ import pytest
 
 from tests.fakes import ArmazenamentoEmMemoria, ExtratorFalso, PublicadorEmMemoria
 from tests.mensagens import USER_ID, solicitacao_json
+from video_worker.adapters.ffmpeg import ProcessoInterrompido
+from video_worker.application.portas import JobCancelado
 from video_worker.application.processar_video import ProcessarVideo
 from video_worker.domain.erros import SemFrames, TempoEsgotado, VideoInvalido
 from video_worker.domain.eventos import SolicitacaoDeProcessamento, TipoEvento
@@ -62,7 +64,15 @@ def test_nao_sobra_diretorio_temporario_depois_do_sucesso(
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.parametrize("erro", [VideoInvalido("corrompido"), TempoEsgotado("lento")])
+@pytest.mark.parametrize(
+    "erro",
+    [
+        VideoInvalido("corrompido"),
+        TempoEsgotado("lento"),
+        JobCancelado("SIGTERM"),
+        ProcessoInterrompido("OOM"),
+    ],
+)
 def test_nao_sobra_diretorio_temporario_depois_do_erro(
     tmp_path: Path, solicitacao: SolicitacaoDeProcessamento, erro: Exception
 ) -> None:
@@ -74,6 +84,49 @@ def test_nao_sobra_diretorio_temporario_depois_do_erro(
     assert list(tmp_path.iterdir()) == []
     assert publicador.eventos == []
     assert not any(chave.startswith("zips/") for chave in armazenamento.objetos)
+
+
+def test_falha_no_upload_nao_publica_e_limpa_o_diretorio(
+    tmp_path: Path, solicitacao: SolicitacaoDeProcessamento
+) -> None:
+    caso_de_uso, armazenamento, publicador = montar(tmp_path, solicitacao, ExtratorFalso())
+    armazenamento.falhar_ao_enviar = True
+
+    with pytest.raises(ConnectionError):
+        caso_de_uso.processar(solicitacao, threading.Event())
+
+    assert publicador.eventos == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_cancelado_antes_do_download_nao_baixa(
+    tmp_path: Path, solicitacao: SolicitacaoDeProcessamento
+) -> None:
+    extrator = ExtratorFalso()
+    caso_de_uso, _, publicador = montar(tmp_path, solicitacao, extrator)
+    cancelar = threading.Event()
+    cancelar.set()
+
+    with pytest.raises(JobCancelado):
+        caso_de_uso.processar(solicitacao, cancelar)
+
+    assert extrator.videos_recebidos == []
+    assert publicador.eventos == []
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(("duracao", "aceito"), [(900.0, True), (900.5, False)])
+def test_fronteira_da_duracao_maxima(
+    tmp_path: Path, solicitacao: SolicitacaoDeProcessamento, duracao: float, aceito: bool
+) -> None:
+    caso_de_uso, _, publicador = montar(tmp_path, solicitacao, ExtratorFalso(duracao_s=duracao))
+
+    if aceito:
+        caso_de_uso.processar(solicitacao, threading.Event())
+        assert len(publicador.eventos) == 1
+    else:
+        with pytest.raises(VideoInvalido, match="acima do máximo"):
+            caso_de_uso.processar(solicitacao, threading.Event())
 
 
 def test_zero_frames_e_falha(tmp_path: Path, solicitacao: SolicitacaoDeProcessamento) -> None:

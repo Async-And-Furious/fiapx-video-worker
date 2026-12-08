@@ -147,6 +147,10 @@ class SolicitacaoDeProcessamento:
             raise MensagemInvalida(f"evento inesperado na fila de jobs: {envelope.event_type}")
         if envelope.schema_version != VERSAO_SCHEMA:
             raise MensagemInvalida(f"schemaVersion não suportada: {envelope.schema_version}")
+        if "/" in envelope.user_id:
+            # O userId vira segmento das chaves do S3 (videos/ e zips/); com barra, a
+            # chaveZip sairia do padrão do schema (^zips/[^/]+/[^/]+\.zip$).
+            raise MensagemInvalida(f"userId com barra: {envelope.user_id!r}")
         chave = envelope.payload.get("chaveVideo")
         prefixo = f"videos/{envelope.user_id}/{envelope.video_id}/"
         # A chave precisa ser do próprio vídeo: impede que uma mensagem aponte para o

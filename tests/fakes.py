@@ -135,11 +135,16 @@ class ArmazenamentoEmMemoria:
     def __init__(self, objetos: dict[str, bytes] | None = None) -> None:
         self.objetos: dict[str, bytes] = dict(objetos or {})
         self.metadados: dict[str, dict[str, str]] = {}
+        self.falhar_ao_enviar = False
 
-    def baixar(self, chave: str, destino: Path) -> None:
+    def baixar(self, chave: str, destino: Path, cancelar: threading.Event) -> None:
+        if cancelar.is_set():
+            raise JobCancelado("download interrompido no desligamento")
         destino.write_bytes(self.objetos[chave])
 
     def enviar(self, origem: Path, chave: str, metadados: Mapping[str, str]) -> None:
+        if self.falhar_ao_enviar:
+            raise ConnectionError("S3 fora")
         self.objetos[chave] = origem.read_bytes()
         self.metadados[chave] = dict(metadados)
 
