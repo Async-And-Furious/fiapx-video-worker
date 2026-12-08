@@ -8,9 +8,9 @@ prazo="${PRAZO_SIGTERM_SEGUNDOS:-30}"
 nome="video-worker-sigterm-$$"
 
 docker run --detach --name "$nome" \
-  --env FILA_JOBS_URL=https://sqs.us-east-1.amazonaws.com/000000000000/fila-falsa \
-  --env FILA_JOBS_DLQ_URL=https://sqs.us-east-1.amazonaws.com/000000000000/fila-falsa-dlq \
-  --env FILA_RESULTADOS_URL=https://sqs.us-east-1.amazonaws.com/000000000000/resultados-falsa \
+  --env FILA_JOBS_URL=https://sqs.us-east-2.amazonaws.com/000000000000/fila-falsa \
+  --env FILA_JOBS_DLQ_URL=https://sqs.us-east-2.amazonaws.com/000000000000/fila-falsa-dlq \
+  --env FILA_RESULTADOS_URL=https://sqs.us-east-2.amazonaws.com/000000000000/resultados-falsa \
   --env BUCKET_ARQUIVOS=bucket-falso \
   --env PRAZO_DESLIGAMENTO_SEGUNDOS=10 \
   --env AWS_ACCESS_KEY_ID=teste --env AWS_SECRET_ACCESS_KEY=teste \
@@ -18,11 +18,15 @@ docker run --detach --name "$nome" \
   "$imagem" >/dev/null
 trap 'docker rm --force "$nome" >/dev/null 2>&1 || true' EXIT
 
+# Os logs vão para uma variável antes do grep: com pipefail, `docker logs | grep -q`
+# falha por SIGPIPE quando o grep sai no primeiro acerto.
+logs=''
 for _ in $(seq 1 30); do
-  docker logs "$nome" 2>&1 | grep -q 'worker iniciado' && break
+  logs=$(docker logs "$nome" 2>&1)
+  grep -q 'worker iniciado' <<<"$logs" && break
   sleep 1
 done
-docker logs "$nome" 2>&1 | grep -q 'worker iniciado' || {
+grep -q 'worker iniciado' <<<"$logs" || {
   echo 'O worker não subiu.' >&2
   docker logs "$nome" >&2
   exit 1
@@ -33,8 +37,9 @@ inicio=$(date +%s)
 docker stop --time "$prazo" "$nome" >/dev/null
 duracao=$(( $(date +%s) - inicio ))
 codigo=$(docker inspect "$nome" --format '{{.State.ExitCode}}')
-docker logs "$nome"
+logs=$(docker logs "$nome" 2>&1)
+echo "$logs"
 
 echo "Encerrou em ${duracao}s com código ${codigo}."
 [[ "$codigo" == '0' ]] || { echo "Código de saída ${codigo}: o worker não encerrou limpo." >&2; exit 1; }
-docker logs "$nome" 2>&1 | grep -q 'worker encerrado' || { echo 'Log "worker encerrado" ausente.' >&2; exit 1; }
+grep -q 'worker encerrado' <<<"$logs" || { echo 'Log "worker encerrado" ausente.' >&2; exit 1; }

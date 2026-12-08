@@ -44,7 +44,7 @@ class AgenteFalso(types.ModuleType):
 def agente(monkeypatch: pytest.MonkeyPatch) -> AgenteFalso:
     falso = AgenteFalso()
     pacote = types.ModuleType("newrelic")
-    pacote.agent = falso  # type: ignore[attr-defined]
+    monkeypatch.setattr(pacote, "agent", falso, raising=False)
     monkeypatch.setitem(sys.modules, "newrelic", pacote)
     monkeypatch.setitem(sys.modules, "newrelic.agent", falso)
     monkeypatch.setattr(observabilidade, "_ativo", False)

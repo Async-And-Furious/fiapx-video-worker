@@ -14,7 +14,7 @@ para a `video-api`. Não tem banco nem endpoint de negócio.
 src/video_worker/
 ├── domain/        # regras puras, sem framework, AWS ou subprocesso
 ├── application/   # casos de uso e portas (typing.Protocol)
-├── adapters/      # SQS, S3, ffmpeg, logs JSON, sinais, New Relic
+├── adapters/      # logs JSON, sinais, New Relic (SQS na #22; S3 e ffmpeg na #23)
 ├── configuracao.py
 └── main.py        # composition root: monta os adaptadores e trata o SIGTERM
 tests/
@@ -48,7 +48,7 @@ FILA_JOBS_URL=... FILA_JOBS_DLQ_URL=... FILA_RESULTADOS_URL=... BUCKET_ARQUIVOS=
 | `FILA_JOBS_DLQ_URL` | obrigatória | URL da DLQ de jobs |
 | `FILA_RESULTADOS_URL` | obrigatória | URL da fila `fiapx-hml-video-results` |
 | `BUCKET_ARQUIVOS` | obrigatória | Bucket dos vídeos e zips |
-| `AWS_REGION` | `us-east-1` | Região AWS |
+| `AWS_REGION` | `us-east-2` | Região AWS |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` ou `CRITICAL` |
 | `WORKER_CONCORRENCIA` | `2` | Jobs simultâneos por pod |
 | `VISIBILIDADE_SEGUNDOS` | `300` | Visibilidade renovada durante o job |
@@ -109,10 +109,10 @@ Exceções do Trivy vão em `.trivyignore`, com justificativa e data de revisão
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | secret | environment `hml` | Push no ECR e acesso ao EKS (o session token é opcional) |
 | `PUBLICAR_PROCESSAMENTO_INICIADO` | `true` | Publica `VideoProcessamentoIniciado` ao aceitar um job (*best effort*) |
 | `NEW_RELIC_LICENSE_KEY` | secret | environment `hml` | Agente da New Relic (opcional) |
-| `EKS_CLUSTER_NAME` | variável | environment `hml` | Nome do cluster (fiapx-infra #9) |
-| `BUCKET_ARQUIVOS` | variável | environment `hml` | Bucket de vídeos e zips (fiapx-infra #10) |
-| `AWS_REGION`, `ECR_REPOSITORY`, `FILA_JOBS`, `FILA_JOBS_DLQ`, `FILA_RESULTADOS` | variável | environment `hml` | Opcionais; padrões: `us-east-1`, `fiapx-hml-video-worker` e os nomes de fila da #11 |
+| `EKS_CLUSTER_NAME` | variável | environment `hml` | Nome do cluster (fiapx-video-api#9) |
+| `BUCKET_ARQUIVOS` | variável | environment `hml` | Bucket de vídeos e zips (fiapx-video-api#10) |
+| `AWS_REGION`, `ECR_REPOSITORY`, `FILA_JOBS`, `FILA_JOBS_DLQ`, `FILA_RESULTADOS` | variável | environment `hml` | Opcionais; padrões: `us-east-2`, `fiapx-hml-video-worker` e os nomes de fila da fiapx-video-api#11 |
 
 O acesso do pod à AWS vem do **EKS Pod Identity** (ServiceAccount
-`video-worker/video-worker`, associação criada no fiapx-infra, #12): nenhuma
+`video-worker/video-worker`, associação definida na fiapx-video-api#12): nenhuma
 credencial fixa no pod.
