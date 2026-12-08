@@ -6,6 +6,9 @@ from typing import Protocol
 
 from video_worker.domain.eventos import Envelope, SolicitacaoDeProcessamento
 
+LIMITE_SQS_POR_RECEBIMENTO = 10
+"""Máximo de mensagens que o ``ReceiveMessage`` do SQS devolve numa chamada."""
+
 
 @dataclass(frozen=True, slots=True)
 class Mensagem:

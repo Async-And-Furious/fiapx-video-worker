@@ -14,7 +14,7 @@ para a `video-api`. Não tem banco nem endpoint de negócio.
 src/video_worker/
 ├── domain/        # regras puras, sem framework, AWS ou subprocesso
 ├── application/   # casos de uso e portas (typing.Protocol)
-├── adapters/      # logs JSON, sinais, New Relic (SQS na #22; S3 e ffmpeg na #23)
+├── adapters/      # SQS, logs JSON, sinais, New Relic (S3 e ffmpeg na #23)
 ├── configuracao.py
 └── main.py        # composition root: monta os adaptadores e trata o SIGTERM
 tests/
@@ -58,7 +58,7 @@ FILA_JOBS_URL=... FILA_JOBS_DLQ_URL=... FILA_RESULTADOS_URL=... BUCKET_ARQUIVOS=
 | `DURACAO_MAXIMA_VIDEO_SEGUNDOS` | `900` | Vídeo mais longo é erro permanente |
 | `TIMEOUT_FFMPEG_SEGUNDOS` | `600` | Timeout do ffmpeg |
 | `DIRETORIO_TEMPORARIO` | diretório temporário do SO | Onde ficam vídeo, frames e zip de cada job |
-| `PUBLICAR_PROCESSAMENTO_INICIADO` | `true` | Publica `VideoProcessamentoIniciado` ao aceitar um job (*best effort*) |
+| `PUBLICAR_PROCESSAMENTO_INICIADO` | `false` | Publica `VideoProcessamentoIniciado` ao aceitar um job (*best effort*). Desligado até o grupo decidir a pendência do épico fiapx-video-api#20 e a `video-api` (#18) tratar o evento |
 | `NEW_RELIC_LICENSE_KEY` | — | Sem ela, o agente da New Relic fica desligado |
 | `NEW_RELIC_APP_NAME` | — | `fiapx-video-worker-hml` em HML |
 
@@ -68,17 +68,23 @@ Configuração inválida: o processo registra o erro e sai com código `2`.
 
 - `ThreadPoolExecutor(max_workers=WORKER_CONCORRENCIA)`; o loop só chama o
   `ReceiveMessage` quando há vaga e pede no máximo as vagas livres (até 10).
-- Long polling de 20 s. Ao aceitar um job, publica `VideoProcessamentoIniciado`
-  (*best effort*: se falhar, registra e segue).
+- Long polling de 20 s. Com `PUBLICAR_PROCESSAMENTO_INICIADO=true`, ao aceitar um
+  job publica `VideoProcessamentoIniciado` (*best effort*: se falhar, registra e segue).
 - Um *heartbeat* renova a visibilidade da mensagem a cada
   `INTERVALO_HEARTBEAT_SEGUNDOS`, para outro pod não pegar o mesmo vídeo.
 - A mensagem só é apagada depois de o processador retornar (resultado publicado).
   Falha no processamento: não apaga, e a mensagem volta à fila quando a
   visibilidade expira.
+- Mensagem fora do contrato: não é apagada (catálogo de eventos). Ela volta a cada
+  `VISIBILIDADE_SEGUNDOS` (300 s) e, com `maxReceiveCount=5` na redrive policy
+  (fiapx-video-api#11), chega à DLQ depois de cerca de 25 min.
 - **SIGTERM:** para de buscar; mensagens recebidas depois do sinal voltam na hora
   (visibilidade 0); espera os jobs até `PRAZO_DESLIGAMENTO_SEGUNDOS`; os que não
-  terminam são cancelados (o ffmpeg é encerrado) e as mensagens deles voltam
-  para a fila na hora (visibilidade 0), sem serem apagadas.
+  terminam são cancelados e as mensagens deles voltam para a fila na hora
+  (visibilidade 0), sem serem apagadas. Um job que ignora o cancelamento não
+  segura o pod: depois de mais 10 s a mensagem dele também é devolvida e o
+  processo sai (as threads de job são *daemon*). O encerramento do ffmpeg com
+  `terminate()` chega com a fiapx-video-api#23.
 - Todo log de job leva `video_id` e `message_id`.
 
 ## Imagem
@@ -107,7 +113,6 @@ Exceções do Trivy vão em `.trivyignore`, com justificativa e data de revisão
 |---|---|---|---|
 | `SONAR_TOKEN` | secret | repositório | Projeto `Async-And-Furious_fiapx-video-worker` no SonarCloud |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | secret | environment `hml` | Push no ECR e acesso ao EKS (o session token é opcional) |
-| `PUBLICAR_PROCESSAMENTO_INICIADO` | `true` | Publica `VideoProcessamentoIniciado` ao aceitar um job (*best effort*) |
 | `NEW_RELIC_LICENSE_KEY` | secret | environment `hml` | Agente da New Relic (opcional) |
 | `EKS_CLUSTER_NAME` | variável | environment `hml` | Nome do cluster (fiapx-video-api#9) |
 | `BUCKET_ARQUIVOS` | variável | environment `hml` | Bucket de vídeos e zips (fiapx-video-api#10) |

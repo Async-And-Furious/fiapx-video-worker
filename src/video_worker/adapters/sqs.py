@@ -2,14 +2,12 @@
 
 from typing import TYPE_CHECKING
 
-from video_worker.application.portas import Mensagem
+from video_worker.application.portas import LIMITE_SQS_POR_RECEBIMENTO, Mensagem
 from video_worker.domain.eventos import Envelope
 
 if TYPE_CHECKING:
     from mypy_boto3_sqs import SQSClient
     from mypy_boto3_sqs.literals import MessageSystemAttributeNameType
-
-LIMITE_SQS_POR_RECEBIMENTO = 10
 
 
 class FilaSqs:
