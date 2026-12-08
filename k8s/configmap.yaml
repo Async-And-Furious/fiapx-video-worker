@@ -1,0 +1,29 @@
+# Placeholders ${...} renderizados pelo workflow de deploy (envsubst).
+# Valores conforme a ADR-0003 (fiapx-video-api#3).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: video-worker-config
+  namespace: video-worker
+  labels:
+    app: video-worker
+data:
+  AWS_REGION: "${AWS_REGION}"
+  LOG_LEVEL: "INFO"
+  FILA_JOBS_URL: "${FILA_JOBS_URL}"
+  FILA_JOBS_DLQ_URL: "${FILA_JOBS_DLQ_URL}"
+  FILA_RESULTADOS_URL: "${FILA_RESULTADOS_URL}"
+  BUCKET_ARQUIVOS: "${BUCKET_ARQUIVOS}"
+  WORKER_CONCORRENCIA: "2"
+  VISIBILIDADE_SEGUNDOS: "300"
+  INTERVALO_HEARTBEAT_SEGUNDOS: "60"
+  ESPERA_LONG_POLLING_SEGUNDOS: "20"
+  # Menor que terminationGracePeriodSeconds (120 s) do Deployment, com folga para encerrar.
+  PRAZO_DESLIGAMENTO_SEGUNDOS: "100"
+  DURACAO_MAXIMA_VIDEO_SEGUNDOS: "900"
+  TIMEOUT_FFMPEG_SEGUNDOS: "600"
+  DIRETORIO_TEMPORARIO: "/tmp/video-worker"
+  NEW_RELIC_APP_NAME: "fiapx-video-worker-hml"
+  NEW_RELIC_LOG: "stdout"
+  NEW_RELIC_DISTRIBUTED_TRACING_ENABLED: "true"
+  NEW_RELIC_APPLICATION_LOGGING_FORWARDING_ENABLED: "true"

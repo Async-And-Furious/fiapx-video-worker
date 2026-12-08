@@ -1,0 +1,77 @@
+# Placeholders ${...} renderizados pelo workflow de deploy (envsubst).
+# Réplicas e HPA: fiapx-video-api#25. Sem probes: o worker não recebe tráfego,
+# e um processo que cai é reiniciado pelo Kubernetes.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: video-worker
+  namespace: video-worker
+  labels:
+    app: video-worker
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app: video-worker
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: video-worker
+      annotations:
+        # Muda quando o ConfigMap muda: força o rollout mesmo com a mesma imagem.
+        fiapx/config-hash: "${CONFIG_HASH}"
+    spec:
+      serviceAccountName: video-worker
+      # Prazo do Kubernetes entre o SIGTERM e o SIGKILL. O worker para de buscar
+      # mensagens e espera os jobs por PRAZO_DESLIGAMENTO_SEGUNDOS (100 s), a partir
+      # da fiapx-video-api#22.
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: video-worker
+          image: "${IMAGEM}"
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: video-worker-config
+            - secretRef:
+                name: video-worker-secrets
+                optional: true
+          env:
+            - name: TMPDIR
+              value: /tmp/video-worker
+          resources:
+            # ~1 vCPU por ffmpeg × 2 jobs por pod (ADR-0003 §4).
+            requests:
+              cpu: "1000m"
+              memory: 512Mi
+              ephemeral-storage: 2Gi
+            limits:
+              cpu: "2000m"
+              memory: 1Gi
+              ephemeral-storage: 8Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: frames
+              mountPath: /tmp/video-worker
+      volumes:
+        # Vídeo baixado, frames e zip de cada job. Some com o pod.
+        - name: frames
+          emptyDir:
+            sizeLimit: 6Gi

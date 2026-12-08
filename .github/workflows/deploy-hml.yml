@@ -1,0 +1,170 @@
+name: Deploy HML
+
+# Merge na main: imagem no ECR (tag = SHA) e rollout do Deployment no EKS (fiapx-video-api#21).
+# Também por workflow_dispatch, só a partir da main.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'k8s/**'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/deploy-hml.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: video-worker-deploy-hml
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
+  ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY || 'fiapx-hml-video-worker' }}
+  EKS_CLUSTER_NAME: ${{ vars.EKS_CLUSTER_NAME }}
+  BUCKET_ARQUIVOS: ${{ vars.BUCKET_ARQUIVOS }}
+  # Nomes das filas fixados na fiapx-video-api#11.
+  FILA_JOBS: ${{ vars.FILA_JOBS || 'fiapx-hml-video-jobs' }}
+  FILA_JOBS_DLQ: ${{ vars.FILA_JOBS_DLQ || 'fiapx-hml-video-jobs-dlq' }}
+  FILA_RESULTADOS: ${{ vars.FILA_RESULTADOS || 'fiapx-hml-video-results' }}
+
+jobs:
+  imagem:
+    name: Build e push da imagem
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment: hml
+    outputs:
+      imagem: ${{ steps.imagem.outputs.ref }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Credenciais AWS
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+
+      - name: Build e push (tag = SHA do commit; reaproveita se já existe)
+        id: imagem
+        run: |
+          set -euo pipefail
+          conta=$(aws sts get-caller-identity --query Account --output text)
+          registry="$conta.dkr.ecr.$AWS_REGION.amazonaws.com"
+          imagem="$registry/$ECR_REPOSITORY:$GITHUB_SHA"
+          aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$registry"
+          if digest=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" \
+            --image-ids imageTag="$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text 2>/dev/null); then
+            echo 'Imagem do commit já existe no ECR; reaproveitando.'
+          else
+            docker build --pull --tag "$imagem" .
+            docker push "$imagem"
+            digest=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" \
+              --image-ids imageTag="$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text)
+          fi
+          [[ "$digest" == sha256:* ]] || { echo 'O ECR não devolveu o digest da imagem.' >&2; exit 1; }
+          echo "ref=$registry/$ECR_REPOSITORY@$digest" >> "$GITHUB_OUTPUT"
+          echo "### Imagem: \`$registry/$ECR_REPOSITORY@$digest\`" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: Deploy no EKS
+    needs: imagem
+    if: ${{ success() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment: hml
+    env:
+      IMAGEM: ${{ needs.imagem.outputs.imagem }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Credenciais AWS
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+
+      - name: Setup kubectl
+        uses: azure/setup-kubectl@829323503d1be3d00ca8346e5391ca0b07a9ab0d # v5
+
+      - name: Conferir variáveis do ambiente hml
+        run: |
+          set -euo pipefail
+          faltando=()
+          [[ -n "$EKS_CLUSTER_NAME" ]] || faltando+=(EKS_CLUSTER_NAME)
+          [[ -n "$BUCKET_ARQUIVOS" ]] || faltando+=(BUCKET_ARQUIVOS)
+          if (( ${#faltando[@]} )); then
+            echo "::error::Variáveis ausentes no environment hml: ${faltando[*]} (ver README, seção Deploy)."
+            exit 1
+          fi
+
+      - name: Resolver as URLs das filas
+        run: |
+          set -euo pipefail
+          url() { aws sqs get-queue-url --queue-name "$1" --query QueueUrl --output text; }
+          {
+            echo "FILA_JOBS_URL=$(url "$FILA_JOBS")"
+            echo "FILA_JOBS_DLQ_URL=$(url "$FILA_JOBS_DLQ")"
+            echo "FILA_RESULTADOS_URL=$(url "$FILA_RESULTADOS")"
+          } >> "$GITHUB_ENV"
+
+      - name: Preflight do cluster
+        run: |
+          set -euo pipefail
+          status=$(aws eks describe-cluster --name "$EKS_CLUSTER_NAME" --query 'cluster.status' --output text)
+          [[ "$status" == 'ACTIVE' ]] || { echo "Cluster EKS não está ACTIVE: $status" >&2; exit 1; }
+          aws eks update-kubeconfig --name "$EKS_CLUSTER_NAME"
+          kubectl get --raw=/readyz >/dev/null
+
+      - name: Renderizar manifests
+        run: |
+          set -euo pipefail
+          destino="$RUNNER_TEMP/k8s"
+          mkdir -p "$destino"
+          variaveis='${AWS_REGION} ${FILA_JOBS_URL} ${FILA_JOBS_DLQ_URL} ${FILA_RESULTADOS_URL} ${BUCKET_ARQUIVOS}'
+          envsubst "$variaveis" < k8s/configmap.yaml > "$destino/configmap.yaml"
+          CONFIG_HASH=$(sha256sum "$destino/configmap.yaml" | cut -c1-16)
+          export CONFIG_HASH
+          envsubst '${IMAGEM} ${CONFIG_HASH}' < k8s/deployment.yaml > "$destino/deployment.yaml"
+          cp k8s/namespace.yaml k8s/serviceaccount.yaml "$destino/"
+          if grep -n '\${' "$destino"/*.yaml; then
+            echo 'Placeholder sem valor nos manifests renderizados.' >&2
+            exit 1
+          fi
+
+      - name: Aplicar namespace, ServiceAccount, ConfigMap e Secret
+        env:
+          NEW_RELIC_LICENSE_KEY: ${{ secrets.NEW_RELIC_LICENSE_KEY }}
+        run: |
+          set -euo pipefail
+          kubectl apply -f "$RUNNER_TEMP/k8s/namespace.yaml"
+          kubectl apply -f "$RUNNER_TEMP/k8s/serviceaccount.yaml" -f "$RUNNER_TEMP/k8s/configmap.yaml"
+          if [[ -n "$NEW_RELIC_LICENSE_KEY" ]]; then
+            kubectl create secret generic video-worker-secrets --namespace video-worker \
+              --from-literal=NEW_RELIC_LICENSE_KEY="$NEW_RELIC_LICENSE_KEY" \
+              --dry-run=client -o yaml | kubectl apply -f -
+          else
+            echo '::warning::NEW_RELIC_LICENSE_KEY ausente: o worker sobe sem o agente da New Relic.'
+          fi
+
+      - name: Rollout do worker
+        run: |
+          set -euo pipefail
+          kubectl apply -f "$RUNNER_TEMP/k8s/deployment.yaml"
+          kubectl rollout status deployment/video-worker --namespace video-worker --timeout=10m
+
+      - name: Diagnóstico do rollout
+        if: ${{ failure() }}
+        run: |
+          kubectl get pods --namespace video-worker -o wide || true
+          kubectl describe deployment/video-worker --namespace video-worker || true
+          kubectl logs --namespace video-worker --selector app=video-worker --all-containers=true --tail=200 || true
