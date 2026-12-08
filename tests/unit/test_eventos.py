@@ -64,6 +64,13 @@ def test_processamento_iniciado_leva_a_tentativa() -> None:
         (solicitacao_json(schemaVersion=2), "schemaVersion não suportada"),
         (solicitacao_json(schemaVersion="1"), "deve ser inteiro"),
         (solicitacao_json(videoId="abc"), "não é um UUID"),
+        (solicitacao_json(schemaVersion=True), "deve ser inteiro"),
+        (solicitacao_json(eventId=123), "eventId não é um UUID"),
+        (solicitacao_json(eventId="abc"), "eventId não é um UUID"),
+        (solicitacao_json(occurredAt="nao"), "occurredAt não é data e hora"),
+        (solicitacao_json(occurredAt=0), "occurredAt não é data e hora"),
+        (solicitacao_json(f"urn:uuid:{uuid.uuid4()}"), "videoId não é um UUID"),
+        (solicitacao_json(f"{{{uuid.uuid4()}}}"), "videoId não é um UUID"),
         (solicitacao_json(userId=" "), "userId ausente"),
         (solicitacao_json(payload=[]), "payload deve ser um objeto"),
         (solicitacao_json(payload={}), "chaveVideo fora do layout"),
@@ -76,6 +83,12 @@ def test_processamento_iniciado_leva_a_tentativa() -> None:
 def test_rejeita_mensagem_fora_do_contrato(corpo: str, trecho: str) -> None:
     with pytest.raises(MensagemInvalida, match=trecho):
         SolicitacaoDeProcessamento.do_json(corpo)
+
+
+def test_aceita_uuid_em_maiusculas_e_preserva_como_veio() -> None:
+    video_id = str(uuid.uuid4()).upper()
+
+    assert SolicitacaoDeProcessamento.do_json(solicitacao_json(video_id)).video_id == video_id
 
 
 def test_rejeita_chave_que_e_so_o_prefixo() -> None:

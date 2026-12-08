@@ -1,24 +1,28 @@
 """Loop de consumo da fila de jobs com concorrência limitada (fiapx-video-api#22).
 
-- Um ``ThreadPoolExecutor`` de tamanho fixo; só busca mensagens quando há vaga, e
-  nunca mais do que as vagas livres (até 10, o limite do SQS).
+- No máximo N jobs ao mesmo tempo, cada um numa thread *daemon*; só busca mensagens
+  quando há vaga, e nunca mais do que as vagas livres (até 10, o limite do SQS).
 - Durante o job, um *heartbeat* renova a visibilidade da mensagem, para outro pod
   não pegar o mesmo vídeo no meio do caminho.
 - A mensagem só é apagada depois de o processador retornar (resultado publicado).
 - No desligamento: para de buscar, espera os jobs até o prazo, cancela os que não
-  terminaram e não apaga as mensagens deles; elas voltam sozinhas para a fila.
+  terminaram e devolve as mensagens deles à fila na hora (visibilidade 0), sem
+  apagá-las. Um job que ignora o cancelamento não segura o processo: as threads são
+  *daemon*, e o ``ThreadPoolExecutor`` não serve aqui porque o interpretador junta as
+  threads dele antes de sair.
 """
 
 import logging
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, wait
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from types import TracebackType
 
 from video_worker.application.portas import (
+    LIMITE_SQS_POR_RECEBIMENTO,
     Fila,
     JobCancelado,
     Mensagem,
@@ -33,7 +37,6 @@ from video_worker.domain.eventos import (
 
 logger = logging.getLogger(__name__)
 
-LIMITE_SQS_POR_RECEBIMENTO = 10
 ESPERA_APOS_ERRO_S = 5.0
 # Depois de cancelar, quanto ainda esperar os jobs saírem (ffmpeg encerrado, upload ao S3
 # em andamento). Somado ao prazo de desligamento, precisa caber no
@@ -54,17 +57,30 @@ class OpcoesDoConsumidor:
     intervalo_heartbeat_s: float = 60
     espera_long_polling_s: int = 20
     prazo_desligamento_s: float = 90
-    publicar_iniciado: bool = True
+    publicar_iniciado: bool = False
 
 
 class Heartbeat(AbstractContextManager["Heartbeat"]):
-    """Renova a visibilidade da mensagem a cada ``intervalo_s`` enquanto o job roda."""
+    """Renova a visibilidade a cada ``intervalo_heartbeat_s`` enquanto o job roda."""
 
-    def __init__(self, fila: Fila, mensagem: Mensagem, visibilidade_s: int, intervalo_s: float):
+    def __init__(
+        self,
+        fila: Fila,
+        mensagem: Mensagem,
+        opcoes: OpcoesDoConsumidor,
+        contexto: dict[str, object],
+        abandonar: threading.Event,
+    ):
+        """``abandonar``: marcado quando o consumidor devolve a mensagem no desligamento.
+
+        A partir daí não renova mais, para não esconder de novo a mensagem devolvida.
+        """
         self._fila = fila
         self._mensagem = mensagem
-        self._visibilidade_s = visibilidade_s
-        self._intervalo_s = intervalo_s
+        self._visibilidade_s = opcoes.visibilidade_s
+        self._intervalo_s = opcoes.intervalo_heartbeat_s
+        self._contexto = contexto
+        self._abandonar = abandonar
         self._parar = threading.Event()
         self._thread = threading.Thread(
             target=self._executar, name=f"heartbeat-{mensagem.message_id}", daemon=True
@@ -85,21 +101,20 @@ class Heartbeat(AbstractContextManager["Heartbeat"]):
 
     def _executar(self) -> None:
         while not self._parar.wait(self._intervalo_s):
+            if self._abandonar.is_set():
+                return
             try:
                 self._fila.alterar_visibilidade(self._mensagem, self._visibilidade_s)
                 logger.debug(
                     "visibilidade renovada",
-                    extra={
-                        "message_id": self._mensagem.message_id,
-                        "visibilidade_s": self._visibilidade_s,
-                    },
+                    extra={**self._contexto, "visibilidade_s": self._visibilidade_s},
                 )
             except Exception:
                 # Sem a renovação a mensagem pode voltar para a fila e ser processada de novo
                 # em outro pod; o processamento é idempotente, então só registra.
                 logger.warning(
                     "falha ao renovar a visibilidade",
-                    extra={"message_id": self._mensagem.message_id},
+                    extra=self._contexto,
                     exc_info=True,
                 )
 
@@ -119,7 +134,8 @@ class ConsumidorDeJobs:
         self._opcoes = opcoes
         self._tarefa = tarefa
         self._cancelar = threading.Event()
-        self._em_andamento: set[Future[None]] = set()
+        self._abandonar = threading.Event()
+        self._em_andamento: dict[Future[None], Mensagem] = {}
         self._trava = threading.Lock()
         self._momento_do_sinal: float | None = None
 
@@ -139,28 +155,25 @@ class ConsumidorDeJobs:
         threading.Thread(
             target=self._registrar_sinal, args=(parar,), name="sinal", daemon=True
         ).start()
-        pool = ThreadPoolExecutor(max_workers=opcoes.concorrencia, thread_name_prefix="job")
-        try:
-            while not parar.is_set():
-                vagas = opcoes.concorrencia - self.jobs_em_andamento
-                if vagas <= 0:
-                    self._esperar_uma_vaga()
+        while not parar.is_set():
+            vagas = opcoes.concorrencia - self.jobs_em_andamento
+            if vagas <= 0:
+                self._esperar_uma_vaga()
+                continue
+            mensagens = self._receber(min(vagas, LIMITE_SQS_POR_RECEBIMENTO), parar)
+            for mensagem in mensagens:
+                if parar.is_set():
+                    self._devolver(mensagem, {"message_id": mensagem.message_id})
                     continue
-                mensagens = self._receber(min(vagas, LIMITE_SQS_POR_RECEBIMENTO), parar)
-                for mensagem in mensagens:
-                    if parar.is_set():
-                        self._devolver(mensagem)
-                        continue
-                    self._submeter(pool, mensagem)
-            self._desligar()
-        finally:
-            # Não bloqueia: o que ainda estiver rodando não tem a mensagem apagada.
-            pool.shutdown(wait=False, cancel_futures=True)
+                self._submeter(mensagem)
+        self._desligar()
         logger.info("consumo da fila encerrado")
 
     def _registrar_sinal(self, parar: threading.Event) -> None:
         parar.wait()
         self._momento_do_sinal = time.monotonic()
+        # O log sai aqui, e não no tratador do sinal, que não pode fazer I/O.
+        logger.info("desligamento solicitado")
 
     # ---- loop ----
 
@@ -177,30 +190,45 @@ class ConsumidorDeJobs:
             em_andamento = set(self._em_andamento)
         wait(em_andamento, timeout=1.0, return_when=FIRST_COMPLETED)
 
-    def _submeter(self, pool: ThreadPoolExecutor, mensagem: Mensagem) -> None:
-        futuro = pool.submit(self._executar_job, mensagem)
+    def _submeter(self, mensagem: Mensagem) -> None:
+        futuro: Future[None] = Future()
+        futuro.set_running_or_notify_cancel()
         with self._trava:
-            self._em_andamento.add(futuro)
+            self._em_andamento[futuro] = mensagem
         futuro.add_done_callback(self._remover)
+        threading.Thread(
+            target=self._rodar,
+            args=(futuro, mensagem),
+            name=f"job-{mensagem.message_id}",
+            daemon=True,
+        ).start()
+
+    def _rodar(self, futuro: Future[None], mensagem: Mensagem) -> None:
+        try:
+            self._executar_job(mensagem)
+        except BaseException as erro:
+            futuro.set_exception(erro)
+        else:
+            futuro.set_result(None)
 
     def _remover(self, futuro: Future[None]) -> None:
         with self._trava:
-            self._em_andamento.discard(futuro)
+            self._em_andamento.pop(futuro, None)
 
-    def _devolver(self, mensagem: Mensagem) -> None:
+    def _devolver(self, mensagem: Mensagem, contexto: dict[str, object]) -> None:
         """Mensagem que não vai ser processada agora: volta para a fila na hora."""
         try:
             self._fila.alterar_visibilidade(mensagem, 0)
         except Exception:
             logger.warning(
                 "falha ao devolver a mensagem; ela volta quando a visibilidade expirar",
-                extra={"message_id": mensagem.message_id},
+                extra=contexto,
                 exc_info=True,
             )
 
     def _desligar(self) -> None:
         with self._trava:
-            em_andamento = set(self._em_andamento)
+            em_andamento = dict(self._em_andamento)
         if not em_andamento:
             return
         inicio = time.monotonic()
@@ -219,8 +247,15 @@ class ConsumidorDeJobs:
             self._cancelar.set()
             _, presos = wait(pendentes, timeout=ESPERA_APOS_CANCELAR_S)
             if presos:
+                # O job ignorou o cancelamento (ex.: chamada bloqueante). A mensagem volta
+                # à fila agora; a thread é daemon e morre com o processo.
+                self._abandonar.set()
+                for futuro in presos:
+                    mensagem = em_andamento[futuro]
+                    self._devolver(mensagem, {"message_id": mensagem.message_id})
                 logger.error(
-                    "jobs não terminaram após o cancelamento; encerrando sem esperar",
+                    "jobs não terminaram após o cancelamento; mensagens devolvidas à fila, "
+                    "encerrando sem esperar",
                     extra={"jobs": len(presos)},
                 )
         logger.info(
@@ -231,7 +266,10 @@ class ConsumidorDeJobs:
     # ---- job ----
 
     def _executar_job(self, mensagem: Mensagem) -> None:
-        contexto = {"message_id": mensagem.message_id, "tentativa": mensagem.tentativa}
+        contexto: dict[str, object] = {
+            "message_id": mensagem.message_id,
+            "tentativa": mensagem.tentativa,
+        }
         try:
             solicitacao = SolicitacaoDeProcessamento.do_json(mensagem.corpo)
         except MensagemInvalida as erro:
@@ -247,16 +285,14 @@ class ConsumidorDeJobs:
         opcoes = self._opcoes
         try:
             with (
-                Heartbeat(
-                    self._fila, mensagem, opcoes.visibilidade_s, opcoes.intervalo_heartbeat_s
-                ),
+                Heartbeat(self._fila, mensagem, opcoes, contexto, self._abandonar),
                 self._tarefa("processar_video", {"video_id": solicitacao.video_id}),
             ):
                 self._processador.processar(solicitacao, self._cancelar)
         except JobCancelado:
             logger.warning("job cancelado no desligamento; a mensagem volta à fila", extra=contexto)
             # Volta na hora, e não só quando a visibilidade renovada pelo heartbeat expirar.
-            self._devolver(mensagem)
+            self._devolver(mensagem, contexto)
             return
         except Exception:
             logger.exception("job falhou; a mensagem volta à fila", extra=contexto)
