@@ -29,8 +29,7 @@ spec:
     spec:
       serviceAccountName: video-worker
       # Prazo do Kubernetes entre o SIGTERM e o SIGKILL. O worker para de buscar
-      # mensagens e espera os jobs por PRAZO_DESLIGAMENTO_SEGUNDOS (100 s), a partir
-      # da fiapx-video-api#22.
+      # mensagens e espera os jobs por PRAZO_DESLIGAMENTO_SEGUNDOS (90 s, contados do sinal).
       terminationGracePeriodSeconds: 120
       securityContext:
         runAsNonRoot: true

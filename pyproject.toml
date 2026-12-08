@@ -5,6 +5,7 @@ description = "Worker da FIAP X: consome jobs do SQS, extrai os frames do vídeo
 readme = "README.md"
 requires-python = ">=3.14,<3.15"
 dependencies = [
+    "boto3>=1.44.18",
     "newrelic>=11.0",
 ]
 
@@ -13,6 +14,8 @@ video-worker = "video_worker.main:main"
 
 [dependency-groups]
 dev = [
+    "boto3-stubs[s3,sqs]>=1.44.18",
+    "moto[s3,sqs]>=5.2.6",
     "mypy>=1.18",
     "pytest>=8.4",
     "pytest-cov>=7.0",
