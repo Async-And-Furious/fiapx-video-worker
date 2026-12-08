@@ -23,8 +23,9 @@ data:
   DURACAO_MAXIMA_VIDEO_SEGUNDOS: "900"
   TIMEOUT_FFMPEG_SEGUNDOS: "600"
   DIRETORIO_TEMPORARIO: "/tmp/video-worker"
-  # Pendência do épico fiapx-video-api#20; "false" desliga sem mudar código.
-  PUBLICAR_PROCESSAMENTO_INICIADO: "true"
+  # Pendência do épico fiapx-video-api#20: "false" até o grupo decidir e a video-api
+  # (#18) tratar o evento.
+  PUBLICAR_PROCESSAMENTO_INICIADO: "false"
   # Consumidor da DLQ de jobs (recomendação pendente do épico #20): publica VideoFalhou
   # com TENTATIVAS_ESGOTADAS. "false" deixa a DLQ só para alarme e reprocessamento manual.
   CONSUMIR_DLQ: "true"

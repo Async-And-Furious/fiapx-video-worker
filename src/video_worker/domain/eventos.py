@@ -5,6 +5,7 @@ Contratos em ``fiapx-video-api/docs/architecture/event-catalog.md`` e
 """
 
 import json
+import re
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -38,6 +39,8 @@ class Envelope:
     event_type: TipoEvento
     video_id: str
     user_id: str
+    # Any, e não object: o payload é JSON livre por tipo de evento, e quem o lê
+    # (do_envelope de cada evento) valida campo a campo com isinstance.
     payload: Mapping[str, Any]
     schema_version: int = VERSAO_SCHEMA
     event_id: str = field(default_factory=lambda: str(uuid.uuid4()))
@@ -86,9 +89,12 @@ class Envelope:
             raise MensagemInvalida(f"eventType desconhecido: {dados['eventType']!r}") from erro
         if not isinstance(dados["payload"], dict):
             raise MensagemInvalida("payload deve ser um objeto")
-        if not isinstance(dados["schemaVersion"], int):
+        # type() e não isinstance(): em Python, True é um int.
+        if type(dados["schemaVersion"]) is not int:
             raise MensagemInvalida("schemaVersion deve ser inteiro")
         video_id = _uuid(dados["videoId"], "videoId")
+        event_id = _uuid(dados["eventId"], "eventId")
+        occurred_at = _data_hora(dados["occurredAt"])
         user_id = dados["userId"]
         if not isinstance(user_id, str) or not user_id.strip():
             raise MensagemInvalida("userId ausente")
@@ -98,23 +104,34 @@ class Envelope:
             user_id=user_id,
             payload=dados["payload"],
             schema_version=dados["schemaVersion"],
-            event_id=str(dados["eventId"]),
-            occurred_at=str(dados["occurredAt"]),
+            event_id=event_id,
+            occurred_at=occurred_at,
         )
 
 
-def _uuid(valor: object, campo: str) -> str:
-    """Valida que é um UUID, mas devolve a string como veio.
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 
-    Normalizar (minúsculas, sem chaves) faria o ``videoId`` divergir da ``chaveVideo`` e
+
+def _uuid(valor: object, campo: str) -> str:
+    """Valida o formato ``8-4-4-4-12`` do schema, mas devolve a string como veio.
+
+    ``uuid.UUID`` aceitaria também ``urn:uuid:...`` e ``{...}``, que o JSON Schema
+    recusa. Normalizar (minúsculas) faria o ``videoId`` divergir da ``chaveVideo`` e
     dos eventos que a video-api espera de volta.
     """
-    if not isinstance(valor, str):
+    if not isinstance(valor, str) or not _UUID.fullmatch(valor):
         raise MensagemInvalida(f"{campo} não é um UUID: {valor!r}")
+    return valor
+
+
+def _data_hora(valor: object) -> str:
+    """Valida que ``occurredAt`` é data e hora ISO 8601, e devolve a string como veio."""
+    if not isinstance(valor, str):
+        raise MensagemInvalida(f"occurredAt não é data e hora: {valor!r}")
     try:
-        uuid.UUID(valor)
+        datetime.fromisoformat(valor)
     except ValueError as erro:
-        raise MensagemInvalida(f"{campo} não é um UUID: {valor!r}") from erro
+        raise MensagemInvalida(f"occurredAt não é data e hora: {valor!r}") from erro
     return valor
 
 
@@ -132,6 +149,10 @@ class SolicitacaoDeProcessamento:
             raise MensagemInvalida(f"evento inesperado na fila de jobs: {envelope.event_type}")
         if envelope.schema_version != VERSAO_SCHEMA:
             raise MensagemInvalida(f"schemaVersion não suportada: {envelope.schema_version}")
+        if "/" in envelope.user_id:
+            # O userId vira segmento das chaves do S3 (videos/ e zips/); com barra, a
+            # chaveZip sairia do padrão do schema (^zips/[^/]+/[^/]+\.zip$).
+            raise MensagemInvalida(f"userId com barra: {envelope.user_id!r}")
         chave = envelope.payload.get("chaveVideo")
         prefixo = f"videos/{envelope.user_id}/{envelope.video_id}/"
         # A chave precisa ser do próprio vídeo: impede que uma mensagem aponte para o

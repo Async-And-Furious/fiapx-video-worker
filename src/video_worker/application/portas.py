@@ -9,6 +9,9 @@ from typing import Protocol
 from video_worker.domain.erros import Cancelamento
 from video_worker.domain.eventos import Envelope, SolicitacaoDeProcessamento
 
+LIMITE_SQS_POR_RECEBIMENTO = 10
+"""Máximo de mensagens que o ``ReceiveMessage`` do SQS devolve numa chamada."""
+
 
 @dataclass(frozen=True, slots=True)
 class Mensagem:
@@ -51,7 +54,9 @@ class ProcessadorDeVideo(Protocol):
 class ArmazenamentoDeArquivos(Protocol):
     """Bucket de vídeos e zips. Download e upload em streaming, direto do/para o disco."""
 
-    def baixar(self, chave: str, destino: Path) -> None: ...
+    def baixar(self, chave: str, destino: Path, cancelar: threading.Event) -> None:
+        """Interrompe o download com ``JobCancelado`` quando ``cancelar`` é marcado."""
+        ...
 
     def enviar(self, origem: Path, chave: str, metadados: Mapping[str, str]) -> None: ...
 

@@ -54,9 +54,9 @@ class ProcessarVideo:
         self,
         solicitacao: SolicitacaoDeProcessamento,
         cancelar: threading.Event,
-        tentativa: int = 1,
+        tentativa: int,
     ) -> None:
-        contexto = {"video_id": solicitacao.video_id}
+        contexto = {"video_id": solicitacao.video_id, "user_id": solicitacao.user_id}
         destino = chave_zip(solicitacao.user_id, solicitacao.video_id)
         try:
             qtd_frames = frames_do_zip_existente(self._armazenamento, destino)
@@ -90,7 +90,7 @@ class ProcessarVideo:
         ) as diretorio:
             pasta = Path(diretorio)
             video = pasta / nome_local_do_video(solicitacao.chave_video)
-            self._armazenamento.baixar(solicitacao.chave_video, video)
+            self._armazenamento.baixar(solicitacao.chave_video, video, cancelar)
             logger.info("vídeo baixado", extra={**contexto, "bytes": video.stat().st_size})
 
             maximo = self._duracao_maxima_s

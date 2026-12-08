@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from video_worker.adapters.ffmpeg import ExtratorFfmpeg, ProcessoInterrompido
+from video_worker.adapters.ffmpeg import ExtratorFfmpeg, ProcessoInterrompido, SemEspacoEmDisco
 from video_worker.application.portas import JobCancelado
 from video_worker.domain.erros import TempoEsgotado, VideoInvalido
 
@@ -50,16 +50,20 @@ def test_codigo_de_saida_diferente_de_zero_vira_video_invalido_e_loga_o_stderr(
 
 
 @pytest.mark.parametrize("saida", ["N/A\n", ""])
-def test_duracao_ausente_no_container_e_desconhecida(tmp_path: Path, saida: str) -> None:
+def test_duracao_ausente_no_container_e_desconhecida(
+    tmp_path: Path, saida: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     extrator = ExtratorFfmpeg(timeout_s=10)
-    extrator._executar = lambda *_: saida  # type: ignore[method-assign]
+    monkeypatch.setattr(extrator, "_executar", lambda *_: saida)
 
     assert extrator.duracao_s(tmp_path / "video", threading.Event()) is None
 
 
-def test_duracao_ilegivel_vira_video_invalido(tmp_path: Path) -> None:
+def test_duracao_ilegivel_vira_video_invalido(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     extrator = ExtratorFfmpeg(timeout_s=10)
-    extrator._executar = lambda *_: "abc"  # type: ignore[method-assign]
+    monkeypatch.setattr(extrator, "_executar", lambda *_: "abc")
 
     with pytest.raises(VideoInvalido, match="não informou a duração"):
         extrator.duracao_s(tmp_path / "video", threading.Event())
@@ -73,19 +77,40 @@ def test_processo_morto_por_sinal_e_passageiro_e_nao_video_invalido() -> None:
         ExtratorFfmpeg(timeout_s=10)._executar(comando, 10, threading.Event())
 
 
-def test_extracao_passa_o_limite_de_tempo_ao_ffmpeg(tmp_path: Path) -> None:
+def test_disco_cheio_e_passageiro_e_nao_video_invalido() -> None:
+    comando = [
+        sys.executable,
+        "-c",
+        "import sys; sys.stderr.write('frame_0042.png: No space left on device'); sys.exit(1)",
+    ]
+
+    with pytest.raises(SemEspacoEmDisco):
+        ExtratorFfmpeg(timeout_s=10)._executar(comando, 10, threading.Event())
+
+
+def test_extracao_passa_o_limite_de_tempo_ao_ffmpeg(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     comandos: list[list[str]] = []
+
+    def registrar(comando: list[str], *_: object) -> str:
+        comandos.append(comando)
+        return ""
+
     extrator = ExtratorFfmpeg(timeout_s=10)
-    extrator._executar = lambda comando, *_: comandos.append(comando) or ""  # type: ignore[method-assign,func-returns-value]
+    monkeypatch.setattr(extrator, "_executar", registrar)
 
     extrator.extrair(tmp_path / "video", tmp_path, threading.Event(), limite_s=902)
 
     assert comandos[0][comandos[0].index("-t") + 1] == "902"
 
 
-def test_duracao_zero_vira_video_invalido(tmp_path: Path) -> None:
+@pytest.mark.parametrize("saida", ["0.000\n", "nan\n", "inf\n"])
+def test_duracao_zero_ou_nao_finita_vira_video_invalido(
+    tmp_path: Path, saida: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     extrator = ExtratorFfmpeg(timeout_s=10)
-    extrator._executar = lambda *_: "0.000\n"  # type: ignore[method-assign]
+    monkeypatch.setattr(extrator, "_executar", lambda *_: saida)
 
     with pytest.raises(VideoInvalido, match="duração inválida"):
         extrator.duracao_s(tmp_path / "video", threading.Event())

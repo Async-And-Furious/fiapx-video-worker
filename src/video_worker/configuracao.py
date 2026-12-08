@@ -18,7 +18,7 @@ class Configuracao:
     fila_jobs_dlq_url: str
     fila_resultados_url: str
     bucket: str
-    regiao_aws: str = "us-east-1"
+    regiao_aws: str = "us-east-2"
     nivel_log: str = "INFO"
     concorrencia: int = 2
     prazo_desligamento_s: int = 90
@@ -28,7 +28,7 @@ class Configuracao:
     duracao_maxima_video_s: int = 900
     timeout_ffmpeg_s: int = 600
     diretorio_temporario: str = tempfile.gettempdir()
-    publicar_processamento_iniciado: bool = True
+    publicar_processamento_iniciado: bool = False
     consumir_dlq: bool = True
 
     @classmethod
@@ -72,7 +72,7 @@ class Configuracao:
             fila_jobs_dlq_url=texto("FILA_JOBS_DLQ_URL"),
             fila_resultados_url=texto("FILA_RESULTADOS_URL"),
             bucket=texto("BUCKET_ARQUIVOS"),
-            regiao_aws=texto("AWS_REGION", "us-east-1"),
+            regiao_aws=texto("AWS_REGION", "us-east-2"),
             nivel_log=texto("LOG_LEVEL", "INFO").upper(),
             concorrencia=inteiro("WORKER_CONCORRENCIA", 2, lambda v: v > 0, positivo),
             prazo_desligamento_s=inteiro(
@@ -98,8 +98,9 @@ class Configuracao:
             ),
             timeout_ffmpeg_s=inteiro("TIMEOUT_FFMPEG_SEGUNDOS", 600, lambda v: v > 0, positivo),
             diretorio_temporario=texto("DIRETORIO_TEMPORARIO", tempfile.gettempdir()),
-            # Pendência do épico fiapx-video-api#20: desligável sem mudar código.
-            publicar_processamento_iniciado=booleano("PUBLICAR_PROCESSAMENTO_INICIADO", True),
+            # Pendência do épico fiapx-video-api#20: desligado até o grupo decidir e a
+            # video-api (#18) tratar o evento; sem isso ele iria para a DLQ de resultados.
+            publicar_processamento_iniciado=booleano("PUBLICAR_PROCESSAMENTO_INICIADO", False),
             # Recomendação do épico #20, ainda pendente: desligável sem mudar código.
             consumir_dlq=booleano("CONSUMIR_DLQ", True),
         )

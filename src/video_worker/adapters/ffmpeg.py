@@ -7,6 +7,7 @@ com ``terminate()`` (fiapx-video-api#22).
 """
 
 import logging
+import math
 import subprocess
 import tempfile
 import threading
@@ -26,6 +27,14 @@ LIMITE_STDERR = 2000
 
 class ProcessoInterrompido(RuntimeError):
     """O ffmpeg/ffprobe morreu por sinal (ex.: OOM killer). Não é culpa do vídeo: passageiro."""
+
+
+class SemEspacoEmDisco(RuntimeError):
+    """O ffmpeg falhou por falta de disco. Não é culpa do vídeo: passageiro."""
+
+
+# Mensagens de disco cheio no stderr do ffmpeg (ENOSPC, e a do Windows nos testes locais).
+_DISCO_CHEIO = ("No space left on device", "There is not enough space on the disk")
 
 
 class ExtratorFfmpeg:
@@ -68,7 +77,8 @@ class ExtratorFfmpeg:
             duracao = float(texto)
         except ValueError as erro:
             raise VideoInvalido(f"ffprobe não informou a duração: {texto!r}") from erro
-        if duracao <= 0:
+        # nan passaria pelas duas comparações (nan <= 0 e nan > máximo são falsas).
+        if not math.isfinite(duracao) or duracao <= 0:
             raise VideoInvalido(f"duração inválida: {duracao}")
         return duracao
 
@@ -130,6 +140,14 @@ class ExtratorFfmpeg:
                     extra={"codigo_saida": processo.returncode, "stderr": erro},
                 )
                 raise ProcessoInterrompido(f"{programa} morto pelo sinal {-processo.returncode}")
+            if processo.returncode != 0 and any(m in erro for m in _DISCO_CHEIO):
+                # Um vídeo válido não pode virar VideoInvalido (permanente) por disco cheio.
+                logger.warning(
+                    "%s sem espaço em disco",
+                    programa,
+                    extra={"codigo_saida": processo.returncode, "stderr": erro},
+                )
+                raise SemEspacoEmDisco(f"{programa} sem espaço em disco")
             if processo.returncode != 0:
                 # O stderr só vai para o log; o motivo enviado ao usuário é genérico (#24).
                 logger.warning(

@@ -48,7 +48,7 @@ FILA_JOBS_URL=... FILA_JOBS_DLQ_URL=... FILA_RESULTADOS_URL=... BUCKET_ARQUIVOS=
 | `FILA_JOBS_DLQ_URL` | obrigatória | URL da DLQ de jobs |
 | `FILA_RESULTADOS_URL` | obrigatória | URL da fila `fiapx-hml-video-results` |
 | `BUCKET_ARQUIVOS` | obrigatória | Bucket dos vídeos e zips |
-| `AWS_REGION` | `us-east-1` | Região AWS |
+| `AWS_REGION` | `us-east-2` | Região AWS |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` ou `CRITICAL` |
 | `WORKER_CONCORRENCIA` | `2` | Jobs simultâneos por pod |
 | `VISIBILIDADE_SEGUNDOS` | `300` | Visibilidade renovada durante o job |
@@ -58,7 +58,7 @@ FILA_JOBS_URL=... FILA_JOBS_DLQ_URL=... FILA_RESULTADOS_URL=... BUCKET_ARQUIVOS=
 | `DURACAO_MAXIMA_VIDEO_SEGUNDOS` | `900` | Vídeo mais longo é erro permanente |
 | `TIMEOUT_FFMPEG_SEGUNDOS` | `600` | Timeout do ffmpeg |
 | `DIRETORIO_TEMPORARIO` | diretório temporário do SO | Onde ficam vídeo, frames e zip de cada job |
-| `PUBLICAR_PROCESSAMENTO_INICIADO` | `true` | Publica `VideoProcessamentoIniciado` ao aceitar um job (*best effort*) |
+| `PUBLICAR_PROCESSAMENTO_INICIADO` | `false` | Publica `VideoProcessamentoIniciado` ao aceitar um job (*best effort*). Desligado até o grupo decidir a pendência do épico fiapx-video-api#20 e a `video-api` (#18) tratar o evento |
 | `CONSUMIR_DLQ` | `true` | Liga o consumidor da DLQ de jobs (`VideoFalhou` com `TENTATIVAS_ESGOTADAS`) |
 | `NEW_RELIC_LICENSE_KEY` | — | Sem ela, o agente da New Relic fica desligado |
 | `NEW_RELIC_APP_NAME` | — | `fiapx-video-worker-hml` em HML |
@@ -69,17 +69,23 @@ Configuração inválida: o processo registra o erro e sai com código `2`.
 
 - `ThreadPoolExecutor(max_workers=WORKER_CONCORRENCIA)`; o loop só chama o
   `ReceiveMessage` quando há vaga e pede no máximo as vagas livres (até 10).
-- Long polling de 20 s. Ao aceitar um job, publica `VideoProcessamentoIniciado`
-  (*best effort*: se falhar, registra e segue).
+- Long polling de 20 s. Com `PUBLICAR_PROCESSAMENTO_INICIADO=true`, ao aceitar um
+  job publica `VideoProcessamentoIniciado` (*best effort*: se falhar, registra e segue).
 - Um *heartbeat* renova a visibilidade da mensagem a cada
   `INTERVALO_HEARTBEAT_SEGUNDOS`, para outro pod não pegar o mesmo vídeo.
 - A mensagem só é apagada depois de o processador retornar (resultado publicado).
   Falha no processamento: não apaga, e a mensagem volta à fila quando a
   visibilidade expira.
+- Mensagem fora do contrato: não é apagada (catálogo de eventos). Ela volta a cada
+  `VISIBILIDADE_SEGUNDOS` (300 s) e, com `maxReceiveCount=5` na redrive policy
+  (fiapx-video-api#11), chega à DLQ depois de cerca de 25 min.
 - **SIGTERM:** para de buscar; mensagens recebidas depois do sinal voltam na hora
   (visibilidade 0); espera os jobs até `PRAZO_DESLIGAMENTO_SEGUNDOS`; os que não
-  terminam são cancelados (o ffmpeg é encerrado) e as mensagens deles voltam
-  para a fila na hora (visibilidade 0), sem serem apagadas.
+  terminam são cancelados e as mensagens deles voltam para a fila na hora
+  (visibilidade 0), sem serem apagadas. Um job que ignora o cancelamento não
+  segura o pod: depois de mais 10 s a mensagem dele também é devolvida e o
+  processo sai (as threads de job são *daemon*). O ffmpeg é encerrado com
+  `terminate()` e o download do S3 é interrompido.
 - Todo log de job leva `video_id` e `message_id`.
 
 ## Processamento do vídeo
@@ -88,15 +94,32 @@ Caso de uso `ProcessarVideo`, a regra do projeto base (`main.go`, `processVideo`
 
 1. Diretório temporário único por job (`TemporaryDirectory`), apagado ao final,
    com ou sem erro.
-2. Baixa o vídeo do S3 em streaming. O arquivo local se chama sempre `video` (mais
+2. Baixa o vídeo do S3 em streaming (interrompido no SIGTERM). O arquivo local se chama sempre `video` (mais
    a extensão, se for uma das aceitas): o nome enviado pelo usuário nunca vira caminho.
 3. `ffprobe` lê a duração; acima de `DURACAO_MAXIMA_VIDEO_SEGUNDOS` é erro.
-4. `ffmpeg -nostdin -i video -vf fps=1 frame_%04d.png`, por lista de argumentos
-   (nunca `shell=True`), com timeout e `terminate()` no desligamento.
+4. `ffmpeg -nostdin -hide_banner -loglevel error -i video -t <máximo + 2> -vf fps=1 -y frame_%04d.png`,
+   por lista de argumentos (nunca `shell=True`), com timeout e `terminate()` no
+   desligamento. Falha por disco cheio é passageira, não `VideoInvalido`.
 5. Zero frames é falha. Os PNGs vão para um zip `ZIP_STORED` (cada frame é apagado
    ao entrar no zip, para economizar disco).
 6. Envia `zips/<userId>/<videoId>.zip` em streaming, com `x-amz-meta-frames`, e
    publica `VideoProcessado` com a chave e a quantidade de frames.
+
+### Disco por job
+
+O pior caso de compressão é um PNG 1080p com ruído: cerca de 2,3 MB por frame.
+Com até 902 frames (duração desconhecida: `-t` de 900 s + 2 s), os frames de um
+job somam cerca de 2,1 GB. O pico do job é na extração (vídeo baixado + frames);
+no zip o vídeo já foi apagado e cada PNG sai do disco ao entrar no zip, então o
+pico fica perto de uma cópia dos frames.
+
+Com `WORKER_CONCORRENCIA=2`, o teto teórico é 2 × (2,1 GB + vídeo). O `emptyDir`
+tem `sizeLimit: 6Gi`, o que cobre os frames de dois jobs com vídeos de até cerca
+de 0,9 GB cada. O worker só limita a duração, não o tamanho do arquivo: o limite
+de tamanho do upload é uma pendência do épico fiapx-video-api#13 e, se ficar
+acima disso, o `sizeLimit` precisa subir junto. Disco cheio no ffmpeg é falha
+passageira (a mensagem volta à fila). Estimativa por cálculo, não medida com
+vídeo real.
 
 Testes de integração (`-m integracao`) usam o ffmpeg real e o S3/SQS do `moto`;
 os que precisam de ffmpeg são pulados se ele não estiver no `PATH`. No Windows,
@@ -153,12 +176,11 @@ Exceções do Trivy vão em `.trivyignore`, com justificativa e data de revisão
 |---|---|---|---|
 | `SONAR_TOKEN` | secret | repositório | Projeto `Async-And-Furious_fiapx-video-worker` no SonarCloud |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | secret | environment `hml` | Push no ECR e acesso ao EKS (o session token é opcional) |
-| `PUBLICAR_PROCESSAMENTO_INICIADO` | `true` | Publica `VideoProcessamentoIniciado` ao aceitar um job (*best effort*) |
 | `NEW_RELIC_LICENSE_KEY` | secret | environment `hml` | Agente da New Relic (opcional) |
-| `EKS_CLUSTER_NAME` | variável | environment `hml` | Nome do cluster (fiapx-infra #9) |
-| `BUCKET_ARQUIVOS` | variável | environment `hml` | Bucket de vídeos e zips (fiapx-infra #10) |
-| `AWS_REGION`, `ECR_REPOSITORY`, `FILA_JOBS`, `FILA_JOBS_DLQ`, `FILA_RESULTADOS` | variável | environment `hml` | Opcionais; padrões: `us-east-1`, `fiapx-hml-video-worker` e os nomes de fila da #11 |
+| `EKS_CLUSTER_NAME` | variável | environment `hml` | Nome do cluster (fiapx-video-api#9) |
+| `BUCKET_ARQUIVOS` | variável | environment `hml` | Bucket de vídeos e zips (fiapx-video-api#10) |
+| `AWS_REGION`, `ECR_REPOSITORY`, `FILA_JOBS`, `FILA_JOBS_DLQ`, `FILA_RESULTADOS` | variável | environment `hml` | Opcionais; padrões: `us-east-2`, `fiapx-hml-video-worker` e os nomes de fila da fiapx-video-api#11 |
 
 O acesso do pod à AWS vem do **EKS Pod Identity** (ServiceAccount
-`video-worker/video-worker`, associação criada no fiapx-infra, #12): nenhuma
+`video-worker/video-worker`, associação definida na fiapx-video-api#12): nenhuma
 credencial fixa no pod.

@@ -70,7 +70,7 @@ def test_montar_e_consumir_liga_o_sqs_ao_consumidor(
     for nome, valor in {"AWS_ACCESS_KEY_ID": "t", "AWS_SECRET_ACCESS_KEY": "t"}.items():
         monkeypatch.setenv(nome, valor)
     with mock_aws():
-        sqs = boto3.client("sqs", region_name="us-east-1")
+        sqs = boto3.client("sqs", region_name="us-east-2")
         jobs = sqs.create_queue(QueueName="jobs")["QueueUrl"]
         resultados = sqs.create_queue(QueueName="results")["QueueUrl"]
         sqs.send_message(QueueUrl=jobs, MessageBody=solicitacao_json())
@@ -78,6 +78,7 @@ def test_montar_e_consumir_liga_o_sqs_ao_consumidor(
             "FILA_JOBS_URL": jobs,
             "FILA_RESULTADOS_URL": resultados,
             "ESPERA_LONG_POLLING_SEGUNDOS": "0",
+            "PUBLICAR_PROCESSAMENTO_INICIADO": "true",
         }
         config = Configuracao.do_ambiente(ambiente)
         parar = threading.Event()

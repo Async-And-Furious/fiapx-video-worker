@@ -23,7 +23,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
   ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY || 'fiapx-hml-video-worker' }}
   EKS_CLUSTER_NAME: ${{ vars.EKS_CLUSTER_NAME }}
   BUCKET_ARQUIVOS: ${{ vars.BUCKET_ARQUIVOS }}
