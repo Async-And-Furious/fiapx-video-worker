@@ -26,6 +26,9 @@ data:
   # Pendência do épico fiapx-video-api#20: "false" até o grupo decidir e a video-api
   # (#18) tratar o evento.
   PUBLICAR_PROCESSAMENTO_INICIADO: "false"
+  # Consumidor da DLQ de jobs (recomendação pendente do épico #20): publica VideoFalhou
+  # com TENTATIVAS_ESGOTADAS. "false" deixa a DLQ só para alarme e reprocessamento manual.
+  CONSUMIR_DLQ: "true"
   NEW_RELIC_APP_NAME: "fiapx-video-worker-hml"
   NEW_RELIC_LOG: "stdout"
   NEW_RELIC_DISTRIBUTED_TRACING_ENABLED: "true"

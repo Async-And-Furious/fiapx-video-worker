@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from video_worker.domain.erros import Cancelamento
 from video_worker.domain.eventos import Envelope, SolicitacaoDeProcessamento
 
 LIMITE_SQS_POR_RECEBIMENTO = 10
@@ -43,7 +44,10 @@ class ProcessadorDeVideo(Protocol):
     """
 
     def processar(
-        self, solicitacao: SolicitacaoDeProcessamento, cancelar: threading.Event
+        self,
+        solicitacao: SolicitacaoDeProcessamento,
+        cancelar: threading.Event,
+        tentativa: int,
     ) -> None: ...
 
 
@@ -55,6 +59,10 @@ class ArmazenamentoDeArquivos(Protocol):
         ...
 
     def enviar(self, origem: Path, chave: str, metadados: Mapping[str, str]) -> None: ...
+
+    def metadados(self, chave: str) -> Mapping[str, str] | None:
+        """Metadados do objeto, ou ``None`` se ele não existe."""
+        ...
 
 
 class ExtratorDeFrames(Protocol):
@@ -69,5 +77,5 @@ class ExtratorDeFrames(Protocol):
         ...
 
 
-class JobCancelado(Exception):
+class JobCancelado(Cancelamento):
     """O job foi interrompido pelo desligamento do pod; a mensagem volta à fila."""

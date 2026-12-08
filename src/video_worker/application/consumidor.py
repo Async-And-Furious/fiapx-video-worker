@@ -24,11 +24,11 @@ from types import TracebackType
 from video_worker.application.portas import (
     LIMITE_SQS_POR_RECEBIMENTO,
     Fila,
-    JobCancelado,
     Mensagem,
     ProcessadorDeVideo,
     PublicadorDeEventos,
 )
+from video_worker.domain.erros import TipoDeErro, classificar_erro
 from video_worker.domain.eventos import (
     MensagemInvalida,
     SolicitacaoDeProcessamento,
@@ -288,14 +288,21 @@ class ConsumidorDeJobs:
                 Heartbeat(self._fila, mensagem, opcoes, contexto, self._abandonar),
                 self._tarefa("processar_video", {"video_id": solicitacao.video_id}),
             ):
-                self._processador.processar(solicitacao, self._cancelar)
-        except JobCancelado:
-            logger.warning("job cancelado no desligamento; a mensagem volta à fila", extra=contexto)
-            # Volta na hora, e não só quando a visibilidade renovada pelo heartbeat expirar.
-            self._devolver(mensagem, contexto)
-            return
-        except Exception:
-            logger.exception("job falhou; a mensagem volta à fila", extra=contexto)
+                self._processador.processar(solicitacao, self._cancelar, mensagem.tentativa)
+        except Exception as erro:
+            # Erro permanente já virou VideoFalhou dentro do processador; aqui só chegam
+            # cancelamento e erro passageiro, e nos dois casos a mensagem volta à fila.
+            tipo = classificar_erro(erro, mensagem.tentativa).tipo
+            if tipo is TipoDeErro.CANCELADO:
+                logger.warning(
+                    "job cancelado no desligamento; a mensagem volta à fila", extra=contexto
+                )
+                # Volta na hora, e não só quando a visibilidade renovada pelo heartbeat expirar.
+                self._devolver(mensagem, contexto)
+            else:
+                logger.exception(
+                    "job falhou; a mensagem volta à fila", extra={**contexto, "tipo_erro": tipo}
+                )
             return
 
         try:

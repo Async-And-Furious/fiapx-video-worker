@@ -166,7 +166,9 @@ def test_job_que_ignora_o_cancelamento_nao_trava_o_desligamento(
     iniciado = threading.Event()
 
     class ProcessadorTeimoso:
-        def processar(self, _solicitacao: object, _cancelar: threading.Event) -> None:
+        def processar(
+            self, _solicitacao: object, _cancelar: threading.Event, _tentativa: int = 1
+        ) -> None:
             iniciado.set()
             liberar.wait(10)  # simula um upload ao S3 que não olha o cancelamento
 
@@ -448,7 +450,7 @@ _SCRIPT_JOB_TEIMOSO = textwrap.dedent(
     iniciado = threading.Event()
 
     class ProcessadorTeimoso:
-        def processar(self, _solicitacao, _cancelar):
+        def processar(self, *_args):
             iniciado.set()
             time.sleep(60)  # ignora o cancelamento
 

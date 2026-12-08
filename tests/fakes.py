@@ -24,8 +24,15 @@ class _Registro:
 class FilaEmMemoria:
     """Fila com visibility timeout: uma mensagem recebida some até a visibilidade expirar."""
 
-    def __init__(self, visibilidade_padrao_s: float = 30.0) -> None:
+    def __init__(
+        self,
+        visibilidade_padrao_s: float = 30.0,
+        dlq: FilaEmMemoria | None = None,
+        max_recebimentos: int = 5,
+    ) -> None:
         self.visibilidade_padrao_s = visibilidade_padrao_s
+        self.dlq = dlq
+        self.max_recebimentos = max_recebimentos
         self._registros: dict[str, _Registro] = {}
         self._receipts: dict[str, str] = {}
         self._ids = itertools.count(1)
@@ -49,6 +56,11 @@ class FilaEmMemoria:
                 ][:maximo]
                 mensagens = []
                 for registro in visiveis:
+                    if self.dlq is not None and registro.recebimentos >= self.max_recebimentos:
+                        # Redrive policy: passou do maxReceiveCount, vai para a DLQ.
+                        registro.apagada = True
+                        self.dlq.enviar(registro.corpo)
+                        continue
                     registro.recebimentos += 1
                     registro.visivel_em = agora + self.visibilidade_padrao_s
                     registro.receipt_atual = f"{registro.message_id}#{registro.recebimentos}"
@@ -80,6 +92,9 @@ class FilaEmMemoria:
             self._registro(mensagem).visivel_em = time.monotonic() + segundos
 
     # ---- inspeção ----
+    def pendentes(self) -> int:
+        return sum(1 for r in self._registros.values() if not r.apagada)
+
     def apagada(self, message_id: str) -> bool:
         return self._registros[message_id].apagada
 
@@ -114,7 +129,12 @@ class ProcessadorLento:
         self.iniciados = threading.Event()
         self._trava = threading.Lock()
 
-    def processar(self, solicitacao: SolicitacaoDeProcessamento, cancelar: threading.Event) -> None:
+    def processar(
+        self,
+        solicitacao: SolicitacaoDeProcessamento,
+        cancelar: threading.Event,
+        tentativa: int = 1,
+    ) -> None:
         with self._trava:
             self.simultaneos += 1
             self.maximo_simultaneos = max(self.maximo_simultaneos, self.simultaneos)
@@ -134,19 +154,29 @@ class ProcessadorLento:
 class ArmazenamentoEmMemoria:
     def __init__(self, objetos: dict[str, bytes] | None = None) -> None:
         self.objetos: dict[str, bytes] = dict(objetos or {})
-        self.metadados: dict[str, dict[str, str]] = {}
+        self.metadados_gravados: dict[str, dict[str, str]] = {}
+        self.downloads = 0
+        self.falhar_download: Exception | None = None
         self.falhar_ao_enviar = False
 
     def baixar(self, chave: str, destino: Path, cancelar: threading.Event) -> None:
         if cancelar.is_set():
             raise JobCancelado("download interrompido no desligamento")
+        self.downloads += 1
+        if self.falhar_download:
+            raise self.falhar_download
         destino.write_bytes(self.objetos[chave])
 
     def enviar(self, origem: Path, chave: str, metadados: Mapping[str, str]) -> None:
         if self.falhar_ao_enviar:
             raise ConnectionError("S3 fora")
         self.objetos[chave] = origem.read_bytes()
-        self.metadados[chave] = dict(metadados)
+        self.metadados_gravados[chave] = dict(metadados)
+
+    def metadados(self, chave: str) -> Mapping[str, str] | None:
+        if chave not in self.objetos:
+            return None
+        return self.metadados_gravados.get(chave, {})
 
 
 class ExtratorFalso:
@@ -157,6 +187,7 @@ class ExtratorFalso:
         self.frames = frames
         self.erro = erro
         self.extraiu = False
+        self.extracoes = 0
         self.videos_recebidos: list[Path] = []
         self.limites: list[int | None] = []
 
@@ -168,6 +199,7 @@ class ExtratorFalso:
         self, video: Path, pasta: Path, cancelar: threading.Event, limite_s: int | None = None
     ) -> list[Path]:
         self.extraiu = True
+        self.extracoes += 1
         self.limites.append(limite_s)
         if self.erro:
             raise self.erro
