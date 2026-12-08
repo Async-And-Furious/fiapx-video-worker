@@ -1,0 +1,91 @@
+"""Caso de uso ProcessarVideo (fiapx-video-api#23): vídeo no S3 → zip de frames no S3.
+
+Regra do projeto base (main.go, processVideo): 1 frame por segundo com ffmpeg, saída
+``frame_%04d.png``, zero frames é falha. Aqui fora da requisição HTTP e sem disco
+compartilhado: cada job usa um diretório temporário próprio, apagado no fim.
+"""
+
+import logging
+import tempfile
+import threading
+from pathlib import Path
+
+from video_worker.application.empacotamento import empacotar_frames
+from video_worker.application.portas import (
+    ArmazenamentoDeArquivos,
+    ExtratorDeFrames,
+    PublicadorDeEventos,
+)
+from video_worker.domain.erros import SemFrames, VideoInvalido
+from video_worker.domain.eventos import SolicitacaoDeProcessamento, video_processado
+from video_worker.domain.video import chave_zip, nome_local_do_video
+
+logger = logging.getLogger(__name__)
+
+METADADO_FRAMES = "frames"  # vira x-amz-meta-frames no S3
+
+
+class ProcessarVideo:
+    def __init__(
+        self,
+        armazenamento: ArmazenamentoDeArquivos,
+        extrator: ExtratorDeFrames,
+        publicador: PublicadorDeEventos,
+        duracao_maxima_s: int,
+        diretorio_temporario: str | None = None,
+    ) -> None:
+        self._armazenamento = armazenamento
+        self._extrator = extrator
+        self._publicador = publicador
+        self._duracao_maxima_s = duracao_maxima_s
+        self._diretorio_temporario = diretorio_temporario
+
+    def processar(self, solicitacao: SolicitacaoDeProcessamento, cancelar: threading.Event) -> None:
+        contexto = {"video_id": solicitacao.video_id, "user_id": solicitacao.user_id}
+        destino = chave_zip(solicitacao.user_id, solicitacao.video_id)
+        with tempfile.TemporaryDirectory(
+            prefix=f"job-{solicitacao.video_id}-", dir=self._diretorio_temporario
+        ) as diretorio:
+            pasta = Path(diretorio)
+            video = pasta / nome_local_do_video(solicitacao.chave_video)
+            self._armazenamento.baixar(solicitacao.chave_video, video, cancelar)
+            logger.info("vídeo baixado", extra={**contexto, "bytes": video.stat().st_size})
+
+            maximo = self._duracao_maxima_s
+            duracao = self._extrator.duracao_s(video, cancelar)
+            if duracao is None:
+                logger.warning(
+                    "duração desconhecida; extraindo com limite de tempo", extra=contexto
+                )
+            elif duracao > maximo:
+                raise VideoInvalido(f"duração de {duracao:.0f} s acima do máximo de {maximo} s")
+
+            pasta_frames = pasta / "frames"
+            pasta_frames.mkdir()
+            # Lê até 2 s além do máximo: o bastante para detectar vídeo longo demais quando a
+            # duração era desconhecida, sem encher o disco.
+            frames = self._extrator.extrair(video, pasta_frames, cancelar, limite_s=maximo + 2)
+            if not frames:
+                raise SemFrames("o ffmpeg não gerou nenhuma imagem")
+            if len(frames) > maximo + 1:
+                raise VideoInvalido(f"{len(frames)} frames: vídeo acima do máximo de {maximo} s")
+            video.unlink()  # libera disco antes de montar o zip
+            logger.info(
+                "frames extraídos",
+                extra={
+                    **contexto,
+                    "qtd_frames": len(frames),
+                    "duracao_video_s": None if duracao is None else round(duracao, 1),
+                },
+            )
+
+            arquivo_zip = pasta / "frames.zip"
+            qtd_frames = empacotar_frames(frames, arquivo_zip)
+            self._armazenamento.enviar(arquivo_zip, destino, {METADADO_FRAMES: str(qtd_frames)})
+            logger.info(
+                "zip enviado",
+                extra={**contexto, "chave_zip": destino, "bytes": arquivo_zip.stat().st_size},
+            )
+
+        self._publicador.publicar(video_processado(solicitacao, destino, qtd_frames))
+        logger.info("VideoProcessado publicado", extra={**contexto, "qtd_frames": qtd_frames})

@@ -14,7 +14,7 @@ para a `video-api`. Não tem banco nem endpoint de negócio.
 src/video_worker/
 ├── domain/        # regras puras, sem framework, AWS ou subprocesso
 ├── application/   # casos de uso e portas (typing.Protocol)
-├── adapters/      # SQS, logs JSON, sinais, New Relic (S3 e ffmpeg na #23)
+├── adapters/      # SQS, S3, ffmpeg, logs JSON, sinais, New Relic
 ├── configuracao.py
 └── main.py        # composition root: monta os adaptadores e trata o SIGTERM
 tests/
@@ -83,9 +83,50 @@ Configuração inválida: o processo registra o erro e sai com código `2`.
   terminam são cancelados e as mensagens deles voltam para a fila na hora
   (visibilidade 0), sem serem apagadas. Um job que ignora o cancelamento não
   segura o pod: depois de mais 10 s a mensagem dele também é devolvida e o
-  processo sai (as threads de job são *daemon*). O encerramento do ffmpeg com
-  `terminate()` chega com a fiapx-video-api#23.
+  processo sai (as threads de job são *daemon*). O ffmpeg é encerrado com
+  `terminate()` e o download do S3 é interrompido.
 - Todo log de job leva `video_id` e `message_id`.
+
+## Processamento do vídeo
+
+Caso de uso `ProcessarVideo`, a regra do projeto base (`main.go`, `processVideo`):
+
+1. Diretório temporário único por job (`TemporaryDirectory`), apagado ao final,
+   com ou sem erro.
+2. Baixa o vídeo do S3 em streaming (interrompido no SIGTERM). O arquivo local se chama sempre `video` (mais
+   a extensão, se for uma das aceitas): o nome enviado pelo usuário nunca vira caminho.
+3. `ffprobe` lê a duração; acima de `DURACAO_MAXIMA_VIDEO_SEGUNDOS` é erro.
+4. `ffmpeg -nostdin -hide_banner -loglevel error -i video -t <máximo + 2> -vf fps=1 -y frame_%04d.png`,
+   por lista de argumentos (nunca `shell=True`), com timeout e `terminate()` no
+   desligamento. Falha por disco cheio é passageira, não `VideoInvalido`.
+5. Zero frames é falha. Os PNGs vão para um zip `ZIP_STORED` (cada frame é apagado
+   ao entrar no zip, para economizar disco).
+6. Envia `zips/<userId>/<videoId>.zip` em streaming, com `x-amz-meta-frames`, e
+   publica `VideoProcessado` com a chave e a quantidade de frames.
+
+### Disco por job
+
+O pior caso de compressão é um PNG 1080p com ruído: cerca de 2,3 MB por frame.
+Com até 902 frames (duração desconhecida: `-t` de 900 s + 2 s), os frames de um
+job somam cerca de 2,1 GB. O pico do job é na extração (vídeo baixado + frames);
+no zip o vídeo já foi apagado e cada PNG sai do disco ao entrar no zip, então o
+pico fica perto de uma cópia dos frames.
+
+Com `WORKER_CONCORRENCIA=2`, o teto teórico é 2 × (2,1 GB + vídeo). O `emptyDir`
+tem `sizeLimit: 6Gi`, o que cobre os frames de dois jobs com vídeos de até cerca
+de 0,9 GB cada. O worker só limita a duração, não o tamanho do arquivo: o limite
+de tamanho do upload é uma pendência do épico fiapx-video-api#13 e, se ficar
+acima disso, o `sizeLimit` precisa subir junto. Disco cheio no ffmpeg é falha
+passageira (a mensagem volta à fila). Estimativa por cálculo, não medida com
+vídeo real.
+
+Testes de integração (`-m integracao`) usam o ffmpeg real e o S3/SQS do `moto`;
+os que precisam de ffmpeg são pulados se ele não estiver no `PATH`. No Windows,
+rode a suíte num container:
+
+```bash
+docker run --rm -e UV_PROJECT_ENVIRONMENT=/tmp/venv -v "$PWD:/app" -w /app   ghcr.io/astral-sh/uv:python3.14-trixie-slim   sh -c "apt-get update -qq && apt-get install -y -qq ffmpeg >/dev/null && uv sync --frozen && uv run pytest --cov"
+```
 
 ## Imagem
 

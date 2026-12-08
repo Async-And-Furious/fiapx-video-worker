@@ -85,6 +85,16 @@ def test_rejeita_mensagem_fora_do_contrato(corpo: str, trecho: str) -> None:
         SolicitacaoDeProcessamento.do_json(corpo)
 
 
+def test_rejeita_user_id_com_barra() -> None:
+    video_id = str(uuid.uuid4())
+    corpo = solicitacao_json(
+        video_id, userId="a/b", payload={"chaveVideo": f"videos/a/b/{video_id}/x.mp4"}
+    )
+
+    with pytest.raises(MensagemInvalida, match="userId com barra"):
+        SolicitacaoDeProcessamento.do_json(corpo)
+
+
 def test_aceita_uuid_em_maiusculas_e_preserva_como_veio() -> None:
     video_id = str(uuid.uuid4()).upper()
 
