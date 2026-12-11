@@ -1,14 +1,37 @@
 """Dublês das portas, com a semântica de visibilidade do SQS."""
 
+import io
 import itertools
+import logging
 import threading
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import override
 
 from video_worker.application.portas import JobCancelado, Mensagem
 from video_worker.domain.eventos import Envelope, SolicitacaoDeProcessamento
+
+
+class ColetorDeLogs(logging.Handler):
+    """Guarda os LogRecords, com os atributos do record; a saída JSON fica no StringIO."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.registros: list[logging.LogRecord] = []
+
+    @override
+    def emit(self, record: logging.LogRecord) -> None:
+        self.registros.append(record)
+
+
+@dataclass(frozen=True)
+class SaidaDeLogs:
+    """Saída JSON de ``configurar_logs`` (``texto``) e os records vistos (``registros``)."""
+
+    texto: io.StringIO
+    registros: ColetorDeLogs
 
 
 @dataclass
