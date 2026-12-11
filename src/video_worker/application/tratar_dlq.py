@@ -20,6 +20,7 @@ pelo máximo de visibilidade do SQS (12 h) para não ser relida a todo instante.
 import logging
 import threading
 
+from video_worker.application.correlacao import correlacao
 from video_worker.application.idempotencia import frames_do_zip_existente
 from video_worker.application.portas import (
     ArmazenamentoDeArquivos,
@@ -83,6 +84,21 @@ class TratadorDaDlq:
             self._esconder(mensagem, contexto)
             return
         contexto["video_id"] = solicitacao.video_id
+        contexto["user_id"] = solicitacao.user_id
+        contexto["event_id"] = solicitacao.event_id
+        with correlacao(
+            video_id=solicitacao.video_id,
+            user_id=solicitacao.user_id,
+            event_id=solicitacao.event_id,
+        ):
+            self._tratar_solicitacao(mensagem, solicitacao, contexto)
+
+    def _tratar_solicitacao(
+        self,
+        mensagem: Mensagem,
+        solicitacao: SolicitacaoDeProcessamento,
+        contexto: dict[str, object],
+    ) -> None:
         destino = chave_zip(solicitacao.user_id, solicitacao.video_id)
         try:
             frames = frames_do_zip_existente(self._armazenamento, destino)

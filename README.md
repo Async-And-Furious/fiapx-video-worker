@@ -86,7 +86,8 @@ Configuração inválida: o processo registra o erro e sai com código `2`.
   segura o pod: depois de mais 10 s a mensagem dele também é devolvida e o
   processo sai (as threads de job são *daemon*). O ffmpeg é encerrado com
   `terminate()` e o download do S3 é interrompido.
-- Todo log de job leva `video_id` e `message_id`.
+- Todo log de job leva `video_id`, `user_id` e `event_id` (campos de correlação, sem precisar
+  passar `extra=`, inclusive os logs do ffmpeg e do S3) e também `message_id`.
 
 ## Processamento do vídeo
 

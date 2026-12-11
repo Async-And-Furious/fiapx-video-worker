@@ -33,3 +33,5 @@ data:
   NEW_RELIC_LOG: "stdout"
   NEW_RELIC_DISTRIBUTED_TRACING_ENABLED: "true"
   NEW_RELIC_APPLICATION_LOGGING_FORWARDING_ENABLED: "true"
+  # Sem ele, os campos do extra/contexto (video_id, user_id, event_id) não viram atributos pesquisáveis na New Relic.
+  NEW_RELIC_APPLICATION_LOGGING_FORWARDING_CONTEXT_DATA_ENABLED: "true"

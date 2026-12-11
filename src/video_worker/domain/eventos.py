@@ -142,6 +142,7 @@ class SolicitacaoDeProcessamento:
     video_id: str
     user_id: str
     chave_video: str
+    event_id: str
 
     @classmethod
     def do_envelope(cls, envelope: Envelope) -> SolicitacaoDeProcessamento:
@@ -163,7 +164,12 @@ class SolicitacaoDeProcessamento:
             or len(chave) == len(prefixo)
         ):
             raise MensagemInvalida(f"chaveVideo fora do layout {prefixo}<arquivo>: {chave!r}")
-        return cls(video_id=envelope.video_id, user_id=envelope.user_id, chave_video=chave)
+        return cls(
+            video_id=envelope.video_id,
+            user_id=envelope.user_id,
+            chave_video=chave,
+            event_id=envelope.event_id,
+        )
 
     @classmethod
     def do_json(cls, corpo: str) -> SolicitacaoDeProcessamento:

@@ -21,6 +21,7 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from types import TracebackType
 
+from video_worker.application.correlacao import correlacao
 from video_worker.application.portas import (
     LIMITE_SQS_POR_RECEBIMENTO,
     Fila,
@@ -278,6 +279,21 @@ class ConsumidorDeJobs:
             logger.error("mensagem fora do contrato", extra={**contexto, "erro": str(erro)})
             return
         contexto["video_id"] = solicitacao.video_id
+        contexto["user_id"] = solicitacao.user_id
+        contexto["event_id"] = solicitacao.event_id
+        with correlacao(
+            video_id=solicitacao.video_id,
+            user_id=solicitacao.user_id,
+            event_id=solicitacao.event_id,
+        ):
+            self._processar_job(solicitacao, mensagem, contexto)
+
+    def _processar_job(
+        self,
+        solicitacao: SolicitacaoDeProcessamento,
+        mensagem: Mensagem,
+        contexto: dict[str, object],
+    ) -> None:
         logger.info("job aceito", extra=contexto)
         self._publicar_iniciado(solicitacao, mensagem, contexto)
 
