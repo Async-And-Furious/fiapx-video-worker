@@ -204,7 +204,9 @@ def test_erro_inesperado_no_job_e_registrado_com_os_ids(
     message_id = fila.enviar(solicitacao_json(video_id))
 
     class ProcessadorQueExplode:
-        def processar(self, _solicitacao: object, _cancelar: threading.Event) -> None:
+        def processar(
+            self, _solicitacao: object, _cancelar: threading.Event, _tentativa: int
+        ) -> None:
             raise Inesperado
 
     consumidor = ConsumidorDeJobs(fila, PublicadorEmMemoria(), ProcessadorQueExplode(), opcoes())
