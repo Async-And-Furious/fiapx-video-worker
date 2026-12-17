@@ -58,6 +58,7 @@ def test_processamento_iniciado_leva_a_tentativa() -> None:
     [
         ("não é json", "não é JSON"),
         ("[1, 2]", "não é um objeto"),
+        ("[" * 100_000, "aninhado demais"),
         (json.dumps({"eventType": "VideoProcessamentoSolicitado"}), "campos ausentes"),
         (solicitacao_json(eventType="Outro"), "eventType desconhecido"),
         (solicitacao_json(eventType="VideoProcessado"), "evento inesperado"),
@@ -69,6 +70,8 @@ def test_processamento_iniciado_leva_a_tentativa() -> None:
         (solicitacao_json(eventId="abc"), "eventId não é um UUID"),
         (solicitacao_json(occurredAt="nao"), "occurredAt não é data e hora"),
         (solicitacao_json(occurredAt=0), "occurredAt não é data e hora"),
+        (solicitacao_json(occurredAt="2026-12-03"), "sem hora ou sem fuso"),
+        (solicitacao_json(occurredAt="2026-12-03T14:32:07"), "sem hora ou sem fuso"),
         (solicitacao_json(f"urn:uuid:{uuid.uuid4()}"), "videoId não é um UUID"),
         (solicitacao_json(f"{{{uuid.uuid4()}}}"), "videoId não é um UUID"),
         (solicitacao_json(userId=" "), "userId ausente"),

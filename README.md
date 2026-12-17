@@ -66,8 +66,10 @@ Configuração inválida: o processo registra o erro e sai com código `2`.
 
 ## Consumo da fila
 
-- `ThreadPoolExecutor(max_workers=WORKER_CONCORRENCIA)`; o loop só chama o
-  `ReceiveMessage` quando há vaga e pede no máximo as vagas livres (até 10).
+- Cada job roda numa thread *daemon*, e no máximo `WORKER_CONCORRENCIA` ao mesmo
+  tempo: o loop só chama o `ReceiveMessage` quando há vaga e pede no máximo as vagas
+  livres (até 10). Sem `ThreadPoolExecutor`, que segura o fim do processo esperando
+  um job que ignora o cancelamento (divergência registrada em relação à ADR-0003 §4).
 - Long polling de 20 s. Com `PUBLICAR_PROCESSAMENTO_INICIADO=true`, ao aceitar um
   job publica `VideoProcessamentoIniciado` (*best effort*: se falhar, registra e segue).
 - Um *heartbeat* renova a visibilidade da mensagem a cada

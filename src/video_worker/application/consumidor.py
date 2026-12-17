@@ -17,7 +17,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, Future, wait
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import dataclass
 from types import TracebackType
 
@@ -48,6 +48,14 @@ FabricaDeTarefa = Callable[[str, dict[str, str]], AbstractContextManager[None]]
 
 def _sem_tarefa(_nome: str, _atributos: dict[str, str]) -> AbstractContextManager[None]:
     return nullcontext()
+
+
+def _contexto_da_mensagem(mensagem: Mensagem) -> dict[str, object]:
+    """Ids para log de uma mensagem cujo job não está à mão (devolução, erro inesperado)."""
+    contexto: dict[str, object] = {"message_id": mensagem.message_id}
+    with suppress(MensagemInvalida):
+        contexto["video_id"] = SolicitacaoDeProcessamento.do_json(mensagem.corpo).video_id
+    return contexto
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,7 +171,7 @@ class ConsumidorDeJobs:
             mensagens = self._receber(min(vagas, LIMITE_SQS_POR_RECEBIMENTO), parar)
             for mensagem in mensagens:
                 if parar.is_set():
-                    self._devolver(mensagem, {"message_id": mensagem.message_id})
+                    self._devolver(mensagem, _contexto_da_mensagem(mensagem))
                     continue
                 self._submeter(mensagem)
         self._desligar()
@@ -207,6 +215,8 @@ class ConsumidorDeJobs:
         try:
             self._executar_job(mensagem)
         except BaseException as erro:
+            # _executar_job já trata o esperado; o que escapa aqui ninguém mais veria.
+            logger.exception("erro inesperado no job", extra=_contexto_da_mensagem(mensagem))
             futuro.set_exception(erro)
         else:
             futuro.set_result(None)
@@ -250,13 +260,15 @@ class ConsumidorDeJobs:
                 # O job ignorou o cancelamento (ex.: chamada bloqueante). A mensagem volta
                 # à fila agora; a thread é daemon e morre com o processo.
                 self._abandonar.set()
+                contextos = []
                 for futuro in presos:
-                    mensagem = em_andamento[futuro]
-                    self._devolver(mensagem, {"message_id": mensagem.message_id})
+                    contexto = _contexto_da_mensagem(em_andamento[futuro])
+                    self._devolver(em_andamento[futuro], contexto)
+                    contextos.append(contexto)
                 logger.error(
                     "jobs não terminaram após o cancelamento; mensagens devolvidas à fila, "
                     "encerrando sem esperar",
-                    extra={"jobs": len(presos)},
+                    extra={"jobs": len(presos), "mensagens": contextos},
                 )
         logger.info(
             "jobs finalizados no desligamento",
