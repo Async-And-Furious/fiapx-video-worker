@@ -160,6 +160,10 @@ class SolicitacaoDeProcessamento:
             # O userId vira segmento das chaves do S3 (videos/ e zips/); com barra, a
             # chaveZip sairia do padrão do schema (^zips/[^/]+/[^/]+\.zip$).
             raise MensagemInvalida(f"userId com barra: {envelope.user_id!r}")
+        if envelope.user_id in {".", ".."}:
+            # Casaria com o schema, mas tiraria a chave do layout por usuário
+            # (zips/../<videoId>.zip): o S3 não normaliza a chave.
+            raise MensagemInvalida(f"userId inválido: {envelope.user_id!r}")
         chave = envelope.payload.get("chaveVideo")
         prefixo = f"videos/{envelope.user_id}/{envelope.video_id}/"
         # A chave precisa ser do próprio vídeo: impede que uma mensagem aponte para o

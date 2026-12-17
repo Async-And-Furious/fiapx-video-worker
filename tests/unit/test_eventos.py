@@ -98,6 +98,17 @@ def test_rejeita_user_id_com_barra() -> None:
         SolicitacaoDeProcessamento.do_json(corpo)
 
 
+@pytest.mark.parametrize("user_id", [".", ".."])
+def test_rejeita_user_id_que_sai_do_layout_por_usuario(user_id: str) -> None:
+    video_id = str(uuid.uuid4())
+    corpo = solicitacao_json(
+        video_id, userId=user_id, payload={"chaveVideo": f"videos/{user_id}/{video_id}/x.mp4"}
+    )
+
+    with pytest.raises(MensagemInvalida, match="userId inválido"):
+        SolicitacaoDeProcessamento.do_json(corpo)
+
+
 def test_aceita_uuid_em_maiusculas_e_preserva_como_veio() -> None:
     video_id = str(uuid.uuid4()).upper()
 
