@@ -1,4 +1,4 @@
-# Placeholders ${...} renderizados pelo workflow de deploy (envsubst).
+# Os placeholders (cifrão e nome em maiúsculas entre chaves) são renderizados pelo workflow de deploy (envsubst).
 # Valores conforme a ADR-0003 (fiapx-video-api#3).
 apiVersion: v1
 kind: ConfigMap
