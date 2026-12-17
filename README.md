@@ -108,19 +108,33 @@ Caso de uso `ProcessarVideo`, a regra do projeto base (`main.go`, `processVideo`
 
 ### Disco por job
 
-O pior caso de compressão é um PNG 1080p com ruído: cerca de 2,3 MB por frame.
-Com até 902 frames (duração desconhecida: `-t` de 900 s + 2 s), os frames de um
-job somam cerca de 2,1 GB. O pico do job é na extração (vídeo baixado + frames);
-no zip o vídeo já foi apagado e cada PNG sai do disco ao entrar no zip, então o
-pico fica perto de uma cópia dos frames.
+O pior caso de compressão é um frame 1080p de ruído: o PNG fica com cerca de
+6,24 MB (medido com o ffmpeg na revisão da PR, a partir de `rawvideo rgb24` de
+`/dev/urandom`). Com até 902 frames (duração desconhecida: `-t` de 900 s + 2 s),
+os frames de um job somam cerca de 5,6 GB (5,3 GiB). O pico do job é na extração
+(vídeo baixado + frames); no zip o vídeo já foi apagado e cada PNG sai do disco
+ao entrar no zip, então o pico fica perto de uma cópia dos frames.
 
-Com `WORKER_CONCORRENCIA=2`, o teto teórico é 2 × (2,1 GB + vídeo). O `emptyDir`
-tem `sizeLimit: 6Gi`, o que cobre os frames de dois jobs com vídeos de até cerca
-de 0,9 GB cada. O worker só limita a duração, não o tamanho do arquivo: o limite
-de tamanho do upload é uma pendência do épico fiapx-video-api#13 e, se ficar
-acima disso, o `sizeLimit` precisa subir junto. Disco cheio no ffmpeg é falha
-passageira (a mensagem volta à fila). Estimativa por cálculo, não medida com
-vídeo real.
+| | Valor | Conta |
+|---|---|---|
+| `emptyDir.sizeLimit` | `13Gi` | 2 jobs × (5,3 GiB de frames + vídeo de até 1 GiB) |
+| `limits.ephemeral-storage` | `14Gi` | `sizeLimit` + logs e folga |
+| `requests.ephemeral-storage` | `2Gi` | Caso comum: vídeo de câmera gera frames bem menores |
+
+Passar do `sizeLimit` faz o kubelet despejar o pod com os dois jobs (as
+mensagens voltam à fila pela visibilidade); não é o ENOSPC que o worker trata como
+falha passageira. Por isso o limite cobre o pior caso, e não o caso comum.
+
+Premissas e pendências:
+
+- **Vídeo de até 1 GiB.** O worker só limita a duração. O limite de tamanho do
+  upload é pendência do épico fiapx-video-api#13; se ficar acima de 1 GiB, o
+  `sizeLimit` e o `limits.ephemeral-storage` sobem junto.
+- **Disco do nó.** O request baixo deixa 2 ou 3 workers por nó (ADR-0003 §4), mas
+  o pior caso simultâneo não cabe no disco padrão de 20 GiB dos nós do EKS: dois
+  workers no pior caso no mesmo nó usam cerca de 26 GiB. O nó precisa de disco
+  maior (fiapx-video-api#9) ou o pior caso fica restrito a um worker por nó; se o
+  disco do nó encher, o kubelet despeja pods por *DiskPressure*.
 
 Testes de integração (`-m integracao`) usam o ffmpeg real e o S3/SQS do `moto`;
 os que precisam de ffmpeg são pulados se ele não estiver no `PATH`. No Windows,
