@@ -58,7 +58,6 @@ def test_processamento_iniciado_leva_a_tentativa() -> None:
     [
         ("não é json", "não é JSON"),
         ("[1, 2]", "não é um objeto"),
-        ("[" * 100_000, "aninhado demais"),
         (json.dumps({"eventType": "VideoProcessamentoSolicitado"}), "campos ausentes"),
         (solicitacao_json(eventType="Outro"), "eventType desconhecido"),
         (solicitacao_json(eventType="VideoProcessado"), "evento inesperado"),
@@ -107,6 +106,18 @@ def test_rejeita_user_id_que_sai_do_layout_por_usuario(user_id: str) -> None:
 
     with pytest.raises(MensagemInvalida, match="userId inválido"):
         SolicitacaoDeProcessamento.do_json(corpo)
+
+
+def test_json_aninhado_demais_vira_mensagem_invalida(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A profundidade que estoura a pilha depende da plataforma (no Linux do CI,
+    # "[" * 100_000 ainda não estoura); o teste força o RecursionError.
+    def estourar(_corpo: str) -> object:
+        raise RecursionError
+
+    monkeypatch.setattr("video_worker.domain.eventos.json.loads", estourar)
+
+    with pytest.raises(MensagemInvalida, match="aninhado demais"):
+        SolicitacaoDeProcessamento.do_json(solicitacao_json())
 
 
 def test_aceita_uuid_em_maiusculas_e_preserva_como_veio() -> None:
