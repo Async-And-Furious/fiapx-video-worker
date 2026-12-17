@@ -1,4 +1,4 @@
-# Placeholders ${...} renderizados pelo workflow de deploy (envsubst).
+# Os placeholders (cifrão e nome em maiúsculas entre chaves) são renderizados pelo workflow de deploy (envsubst).
 # Réplicas e HPA: fiapx-video-api#25. Sem probes: o worker não recebe tráfego,
 # e um processo que cai é reiniciado pelo Kubernetes.
 apiVersion: apps/v1

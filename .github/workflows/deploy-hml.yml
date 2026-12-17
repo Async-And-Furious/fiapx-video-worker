@@ -136,7 +136,7 @@ jobs:
           export CONFIG_HASH
           envsubst '${IMAGEM} ${CONFIG_HASH}' < k8s/deployment.yaml > "$destino/deployment.yaml"
           cp k8s/namespace.yaml k8s/serviceaccount.yaml "$destino/"
-          if grep -n '\${' "$destino"/*.yaml; then
+          if grep -nE '\$\{[A-Z_]+\}' "$destino"/*.yaml; then
             echo 'Placeholder sem valor nos manifests renderizados.' >&2
             exit 1
           fi
