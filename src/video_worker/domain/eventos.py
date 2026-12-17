@@ -64,6 +64,8 @@ class Envelope:
             dados = json.loads(corpo)
         except json.JSONDecodeError as erro:
             raise MensagemInvalida(f"corpo não é JSON: {erro.msg}") from erro
+        except RecursionError as erro:
+            raise MensagemInvalida("corpo JSON aninhado demais") from erro
         if not isinstance(dados, dict):
             raise MensagemInvalida("corpo não é um objeto JSON")
         faltando = [
@@ -123,13 +125,20 @@ def _uuid(valor: object, campo: str) -> str:
 
 
 def _data_hora(valor: object) -> str:
-    """Valida que ``occurredAt`` é data e hora ISO 8601, e devolve a string como veio."""
+    """Valida que ``occurredAt`` é data e hora ISO 8601 com fuso (``date-time`` do schema).
+
+    Devolve a string como veio.
+    """
     if not isinstance(valor, str):
         raise MensagemInvalida(f"occurredAt não é data e hora: {valor!r}")
     try:
-        datetime.fromisoformat(valor)
+        momento = datetime.fromisoformat(valor)
     except ValueError as erro:
         raise MensagemInvalida(f"occurredAt não é data e hora: {valor!r}") from erro
+    # fromisoformat aceita só a data, que vira meia-noite sem fuso: as duas checagens
+    # recusam esse caso e a hora sem fuso.
+    if "T" not in valor.upper() or momento.tzinfo is None:
+        raise MensagemInvalida(f"occurredAt sem hora ou sem fuso: {valor!r}")
     return valor
 
 
