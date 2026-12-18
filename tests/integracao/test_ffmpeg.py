@@ -59,10 +59,10 @@ def test_video_de_10_s_gera_10_frames_png(tmp_path: Path) -> None:
 
 def test_video_de_10_bits_gera_png_de_8_bits_por_cor(tmp_path: Path) -> None:
     video = tmp_path / "video.mkv"
+    gerar = ["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi"]
     origem = "testsrc=duration=1:size=160x120:rate=1"
     subprocess.run(
-        ["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", origem]
-        + ["-c:v", "ffv1", "-pix_fmt", "yuv420p10le", str(video)],
+        [*gerar, "-i", origem, "-c:v", "ffv1", "-pix_fmt", "yuv420p10le", str(video)],
         check=True,
         timeout=60,
     )
