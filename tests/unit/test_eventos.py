@@ -69,6 +69,8 @@ def test_processamento_iniciado_leva_a_tentativa() -> None:
         (solicitacao_json(eventId="abc"), "eventId não é um UUID"),
         (solicitacao_json(occurredAt="nao"), "occurredAt não é data e hora"),
         (solicitacao_json(occurredAt=0), "occurredAt não é data e hora"),
+        (solicitacao_json(occurredAt="2026-12-03"), "sem hora ou sem fuso"),
+        (solicitacao_json(occurredAt="2026-12-03T14:32:07"), "sem hora ou sem fuso"),
         (solicitacao_json(f"urn:uuid:{uuid.uuid4()}"), "videoId não é um UUID"),
         (solicitacao_json(f"{{{uuid.uuid4()}}}"), "videoId não é um UUID"),
         (solicitacao_json(userId=" "), "userId ausente"),
@@ -93,6 +95,29 @@ def test_rejeita_user_id_com_barra() -> None:
 
     with pytest.raises(MensagemInvalida, match="userId com barra"):
         SolicitacaoDeProcessamento.do_json(corpo)
+
+
+@pytest.mark.parametrize("user_id", [".", ".."])
+def test_rejeita_user_id_que_sai_do_layout_por_usuario(user_id: str) -> None:
+    video_id = str(uuid.uuid4())
+    corpo = solicitacao_json(
+        video_id, userId=user_id, payload={"chaveVideo": f"videos/{user_id}/{video_id}/x.mp4"}
+    )
+
+    with pytest.raises(MensagemInvalida, match="userId inválido"):
+        SolicitacaoDeProcessamento.do_json(corpo)
+
+
+def test_json_aninhado_demais_vira_mensagem_invalida(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A profundidade que estoura a pilha depende da plataforma (no Linux do CI,
+    # "[" * 100_000 ainda não estoura); o teste força o RecursionError.
+    def estourar(_corpo: str) -> object:
+        raise RecursionError
+
+    monkeypatch.setattr("video_worker.domain.eventos.json.loads", estourar)
+
+    with pytest.raises(MensagemInvalida, match="aninhado demais"):
+        SolicitacaoDeProcessamento.do_json(solicitacao_json())
 
 
 def test_aceita_uuid_em_maiusculas_e_preserva_como_veio() -> None:

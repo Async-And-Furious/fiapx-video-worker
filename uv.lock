@@ -805,7 +805,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "boto3", specifier = ">=1.44.18" },
-    { name = "newrelic", specifier = ">=11.0" },
+    { name = "newrelic", specifier = ">=14" },
 ]
 
 [package.metadata.requires-dev]

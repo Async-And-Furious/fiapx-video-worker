@@ -6,6 +6,7 @@ saída conferido e timeout) e mais uma: no desligamento do pod o processo é enc
 com ``terminate()`` (fiapx-video-api#22).
 """
 
+import json
 import logging
 import math
 import subprocess
@@ -82,6 +83,30 @@ class ExtratorFfmpeg:
             raise VideoInvalido(f"duração inválida: {duracao}")
         return duracao
 
+    def resolucao(self, video: Path, cancelar: threading.Event) -> tuple[int, int]:
+        """Resolução da maior faixa de vídeo, que é a que o ffmpeg escolhe para extrair."""
+        saida = self._executar(
+            [
+                self._ffprobe,
+                "-v",
+                "error",
+                "-select_streams",
+                "V",  # maiúsculo: ignora imagem de capa, que o ffmpeg também não extrai
+                "-show_entries",
+                "stream=width,height",
+                "-of",
+                "json",
+                str(video),
+            ],
+            self._timeout_ffprobe_s,
+            cancelar,
+        )
+        faixas = [(f.get("width", 0), f.get("height", 0)) for f in json.loads(saida)["streams"]]
+        largura, altura = max(faixas, key=lambda f: f[0] * f[1], default=(0, 0))
+        if largura <= 0 or altura <= 0:
+            raise VideoInvalido("ffprobe não informou a resolução do vídeo")
+        return largura, altura
+
     def extrair(
         self, video: Path, pasta: Path, cancelar: threading.Event, limite_s: int | None = None
     ) -> list[Path]:
@@ -99,6 +124,9 @@ class ExtratorFfmpeg:
                 *limite,
                 "-vf",
                 f"fps={FRAMES_POR_SEGUNDO}",
+                # Vídeo de 10 bits (HDR) geraria PNG de 48 bits, fora da conta de disco do pod.
+                "-pix_fmt",
+                "rgb24",
                 "-y",
                 str(pasta / PADRAO_FRAME),
             ],

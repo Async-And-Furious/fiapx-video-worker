@@ -56,6 +56,7 @@ FILA_JOBS_URL=... FILA_JOBS_DLQ_URL=... FILA_RESULTADOS_URL=... BUCKET_ARQUIVOS=
 | `ESPERA_LONG_POLLING_SEGUNDOS` | `20` | `WaitTimeSeconds` do `ReceiveMessage` (0 a 20) |
 | `PRAZO_DESLIGAMENTO_SEGUNDOS` | `90` | Espera pelos jobs em andamento, contada a partir do SIGTERM (mais 10 s após cancelar) |
 | `DURACAO_MAXIMA_VIDEO_SEGUNDOS` | `900` | Vídeo mais longo é erro permanente |
+| `LARGURA_MAXIMA_VIDEO`, `ALTURA_MAXIMA_VIDEO` | `1920`, `1080` | Resolução acima disso é erro permanente. Vale também para vídeo em pé (1080x1920) |
 | `TIMEOUT_FFMPEG_SEGUNDOS` | `600` | Timeout do ffmpeg |
 | `DIRETORIO_TEMPORARIO` | diretório temporário do SO | Onde ficam vídeo, frames e zip de cada job |
 | `PUBLICAR_PROCESSAMENTO_INICIADO` | `false` | Publica `VideoProcessamentoIniciado` ao aceitar um job (*best effort*). Desligado até o grupo decidir a pendência do épico fiapx-video-api#20 e a `video-api` (#18) tratar o evento |
@@ -67,8 +68,10 @@ Configuração inválida: o processo registra o erro e sai com código `2`.
 
 ## Consumo da fila
 
-- `ThreadPoolExecutor(max_workers=WORKER_CONCORRENCIA)`; o loop só chama o
-  `ReceiveMessage` quando há vaga e pede no máximo as vagas livres (até 10).
+- Cada job roda numa thread *daemon*, e no máximo `WORKER_CONCORRENCIA` ao mesmo
+  tempo: o loop só chama o `ReceiveMessage` quando há vaga e pede no máximo as vagas
+  livres (até 10). Sem `ThreadPoolExecutor`, que segura o fim do processo esperando
+  um job que ignora o cancelamento (divergência registrada em relação à ADR-0003 §4).
 - Long polling de 20 s. Com `PUBLICAR_PROCESSAMENTO_INICIADO=true`, ao aceitar um
   job publica `VideoProcessamentoIniciado` (*best effort*: se falhar, registra e segue).
 - Um *heartbeat* renova a visibilidade da mensagem a cada
@@ -84,7 +87,9 @@ Configuração inválida: o processo registra o erro e sai com código `2`.
   terminam são cancelados e as mensagens deles voltam para a fila na hora
   (visibilidade 0), sem serem apagadas. Um job que ignora o cancelamento não
   segura o pod: depois de mais 10 s a mensagem dele também é devolvida e o
-  processo sai (as threads de job são *daemon*). O ffmpeg é encerrado com
+  processo sai (as threads de job são *daemon*).
+  A thread da DLQ tem o que sobrar desse mesmo prazo (no mínimo 5 s) e também é *daemon*.
+  O ffmpeg é encerrado com
   `terminate()` e o download do S3 é interrompido.
 - Todo log emitido na thread do job e no heartbeat leva `video_id`, `user_id` e `event_id`
   (campos de correlação, sem precisar passar `extra=`, inclusive os logs do adapter do ffmpeg e
@@ -99,8 +104,9 @@ Caso de uso `ProcessarVideo`, a regra do projeto base (`main.go`, `processVideo`
    com ou sem erro.
 2. Baixa o vídeo do S3 em streaming (interrompido no SIGTERM). O arquivo local se chama sempre `video` (mais
    a extensão, se for uma das aceitas): o nome enviado pelo usuário nunca vira caminho.
-3. `ffprobe` lê a duração; acima de `DURACAO_MAXIMA_VIDEO_SEGUNDOS` é erro.
-4. `ffmpeg -nostdin -hide_banner -loglevel error -i video -t <máximo + 2> -vf fps=1 -y frame_%04d.png`,
+3. `ffprobe` lê a duração e a resolução, antes de extrair; acima de
+   `DURACAO_MAXIMA_VIDEO_SEGUNDOS` ou de 1080p é erro.
+4. `ffmpeg -nostdin -hide_banner -loglevel error -i video -t <máximo + 2> -vf fps=1 -pix_fmt rgb24 -y frame_%04d.png`,
    por lista de argumentos (nunca `shell=True`), com timeout e `terminate()` no
    desligamento. Falha por disco cheio é passageira, não `VideoInvalido`.
 5. Zero frames é falha. Os PNGs vão para um zip `ZIP_STORED` (cada frame é apagado
@@ -110,19 +116,37 @@ Caso de uso `ProcessarVideo`, a regra do projeto base (`main.go`, `processVideo`
 
 ### Disco por job
 
-O pior caso de compressão é um PNG 1080p com ruído: cerca de 2,3 MB por frame.
-Com até 902 frames (duração desconhecida: `-t` de 900 s + 2 s), os frames de um
-job somam cerca de 2,1 GB. O pico do job é na extração (vídeo baixado + frames);
-no zip o vídeo já foi apagado e cada PNG sai do disco ao entrar no zip, então o
-pico fica perto de uma cópia dos frames.
+O pior caso de compressão é um frame 1080p de ruído: o PNG fica com cerca de
+6,24 MB (medido com o ffmpeg na revisão da PR, a partir de `rawvideo rgb24` de
+`/dev/urandom`). Com até 902 frames (duração desconhecida: `-t` de 900 s + 2 s),
+os frames de um job somam cerca de 5,6 GB (5,3 GiB). O pico do job é na extração
+(vídeo baixado + frames); no zip o vídeo já foi apagado e cada PNG sai do disco
+ao entrar no zip, então o pico fica perto de uma cópia dos frames.
 
-Com `WORKER_CONCORRENCIA=2`, o teto teórico é 2 × (2,1 GB + vídeo). O `emptyDir`
-tem `sizeLimit: 6Gi`, o que cobre os frames de dois jobs com vídeos de até cerca
-de 0,9 GB cada. O worker só limita a duração, não o tamanho do arquivo: o limite
-de tamanho do upload é uma pendência do épico fiapx-video-api#13 e, se ficar
-acima disso, o `sizeLimit` precisa subir junto. Disco cheio no ffmpeg é falha
-passageira (a mensagem volta à fila). Estimativa por cálculo, não medida com
-vídeo real.
+| | Valor | Conta |
+|---|---|---|
+| `emptyDir.sizeLimit` | `13Gi` | 2 jobs × (5,3 GiB de frames + vídeo de até 1 GiB) |
+| `limits.ephemeral-storage` | `14Gi` | `sizeLimit` + logs e folga |
+| `requests.ephemeral-storage` | `2Gi` | Caso comum: vídeo de câmera gera frames bem menores |
+
+Passar do `sizeLimit` faz o kubelet despejar o pod com os dois jobs (as
+mensagens voltam à fila pela visibilidade); não é o ENOSPC que o worker trata como
+falha passageira. Por isso o limite cobre o pior caso, e não o caso comum.
+
+Premissas e pendências:
+
+- **Vídeo de até 1080p.** O worker recusa resolução maior (decisão do grupo): um
+  frame 4K de ruído pesa quatro vezes mais e não caberia no `sizeLimit`.
+- **PNG de 8 bits por cor.** Sem o `-pix_fmt rgb24`, um vídeo de 10 bits (HDR)
+  geraria PNGs de 48 bits, com cerca de 10,3 MB por frame no pior caso medido.
+- **Vídeo de até 1 GiB.** O worker ainda não confere o tamanho. O limite de tamanho do
+  upload é pendência do épico fiapx-video-api#13; se ficar acima de 1 GiB, o
+  `sizeLimit` e o `limits.ephemeral-storage` sobem junto.
+- **Disco do nó.** O request baixo deixa 2 ou 3 workers por nó (ADR-0003 §4), mas
+  o pior caso simultâneo não cabe no disco padrão de 20 GiB dos nós do EKS: dois
+  workers no pior caso no mesmo nó usam cerca de 26 GiB. O nó precisa de disco
+  maior (fiapx-video-api#9) ou o pior caso fica restrito a um worker por nó; se o
+  disco do nó encher, o kubelet despeja pods por *DiskPressure*.
 
 Testes de integração (`-m integracao`) usam o ffmpeg real e o S3/SQS do `moto`;
 os que precisam de ffmpeg são pulados se ele não estiver no `PATH`. No Windows,
@@ -140,7 +164,7 @@ Todo vídeo termina em `CONCLUIDO` ou `ERRO`. A decisão fica em uma função s�
 | Situação | Classe | O que acontece |
 |---|---|---|
 | Zip do `videoId` já existe no S3 | — | Não reprocessa: lê `x-amz-meta-frames` e republica `VideoProcessado` |
-| Vídeo corrompido, formato ilegível, > 15 min | permanente `VIDEO_INVALIDO` | `VideoFalhou` na hora, mensagem apagada |
+| Vídeo corrompido, formato ilegível, > 15 min, > 1080p | permanente `VIDEO_INVALIDO` | `VideoFalhou` na hora, mensagem apagada |
 | Zero frames | permanente `SEM_FRAMES` | idem |
 | ffmpeg passou do timeout | passageiro na 1ª tentativa (pode ser CPU limitada); permanente `TEMPO_ESGOTADO` a partir da 2ª | idem, a partir da 2ª |
 | `NoSuchKey` (404) no vídeo | permanente `ARQUIVO_AUSENTE` | idem |

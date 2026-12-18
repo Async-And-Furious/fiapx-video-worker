@@ -69,6 +69,25 @@ def test_duracao_ilegivel_vira_video_invalido(
         extrator.duracao_s(tmp_path / "video", threading.Event())
 
 
+def test_resolucao_e_a_da_maior_faixa(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    extrator = ExtratorFfmpeg(timeout_s=10)
+    saida = '{"streams": [{"width": 640, "height": 360}, {"width": 3840, "height": 2160}]}'
+    monkeypatch.setattr(extrator, "_executar", lambda *_: saida)
+
+    assert extrator.resolucao(tmp_path / "video", threading.Event()) == (3840, 2160)
+
+
+@pytest.mark.parametrize("saida", ['{"streams": []}', '{"streams": [{}]}'])
+def test_sem_resolucao_vira_video_invalido(
+    tmp_path: Path, saida: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    extrator = ExtratorFfmpeg(timeout_s=10)
+    monkeypatch.setattr(extrator, "_executar", lambda *_: saida)
+
+    with pytest.raises(VideoInvalido, match="não informou a resolução"):
+        extrator.resolucao(tmp_path / "video", threading.Event())
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="morte por sinal só em POSIX")
 def test_processo_morto_por_sinal_e_passageiro_e_nao_video_invalido() -> None:
     comando = [sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"]

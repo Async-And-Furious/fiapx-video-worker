@@ -1,4 +1,4 @@
-# Placeholders ${...} renderizados pelo workflow de deploy (envsubst).
+# Os placeholders (cifrão e nome em maiúsculas entre chaves) são renderizados pelo workflow de deploy (envsubst).
 # Réplicas e HPA: fiapx-video-api#25. Sem probes: o worker não recebe tráfego,
 # e um processo que cai é reiniciado pelo Kubernetes.
 apiVersion: apps/v1
@@ -56,11 +56,13 @@ spec:
             requests:
               cpu: "1000m"
               memory: 512Mi
+              # Request = caso comum (vídeo de câmera); limit = pior caso medido.
+              # Conta no README, seção "Disco por job".
               ephemeral-storage: 2Gi
             limits:
               cpu: "2000m"
               memory: 1Gi
-              ephemeral-storage: 8Gi
+              ephemeral-storage: 14Gi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -73,4 +75,5 @@ spec:
         # Vídeo baixado, frames e zip de cada job. Some com o pod.
         - name: frames
           emptyDir:
-            sizeLimit: 6Gi
+            # 2 jobs × (5,3 GiB de frames no pior caso + vídeo de até 1 GiB).
+            sizeLimit: 13Gi

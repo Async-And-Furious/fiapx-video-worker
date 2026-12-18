@@ -209,6 +209,7 @@ class ExtratorFalso:
         self.duracao = duracao_s
         self.frames = frames
         self.erro = erro
+        self.dimensoes = (1280, 720)
         self.extraiu = False
         self.extracoes = 0
         self.videos_recebidos: list[Path] = []
@@ -217,6 +218,9 @@ class ExtratorFalso:
     def duracao_s(self, video: Path, cancelar: threading.Event) -> float | None:
         self.videos_recebidos.append(video)
         return self.duracao
+
+    def resolucao(self, video: Path, cancelar: threading.Event) -> tuple[int, int]:
+        return self.dimensoes
 
     def extrair(
         self, video: Path, pasta: Path, cancelar: threading.Event, limite_s: int | None = None

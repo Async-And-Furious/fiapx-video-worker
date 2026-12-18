@@ -4,6 +4,7 @@ import sys
 import textwrap
 import threading
 import time
+import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -128,6 +129,34 @@ def test_sigterm_no_meio_do_job_nao_apaga_e_a_mensagem_volta_na_hora() -> None:
     assert fila.visivel(message_id)
 
 
+def test_erro_comum_depois_do_cancelamento_devolve_a_mensagem_na_hora(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fila = FilaEmMemoria(visibilidade_padrao_s=60)
+    message_id = fila.enviar(solicitacao_json())
+    iniciado = threading.Event()
+
+    class ProcessadorQueFalhaAoSerCancelado:
+        def processar(
+            self, _solicitacao: object, cancelar: threading.Event, _tentativa: int
+        ) -> None:
+            iniciado.set()
+            assert cancelar.wait(10)
+            raise RuntimeError("upload interrompido")  # não é JobCancelado
+
+    config = opcoes(concorrencia=1, visibilidade_s=60, prazo_desligamento_s=0.1)
+    consumidor = ConsumidorDeJobs(
+        fila, PublicadorEmMemoria(), ProcessadorQueFalhaAoSerCancelado(), config
+    )
+
+    with rodando(consumidor):
+        assert iniciado.wait(5)
+
+    assert "upload interrompido" in caplog.text
+    assert not fila.apagada(message_id)
+    assert fila.visivel(message_id)
+
+
 def test_prazo_de_desligamento_conta_a_partir_do_sinal(monkeypatch: pytest.MonkeyPatch) -> None:
     """SIGTERM no meio de um long polling não pode somar a espera do polling ao prazo."""
     fila = FilaEmMemoria()
@@ -161,7 +190,8 @@ def test_job_que_ignora_o_cancelamento_nao_trava_o_desligamento(
 ) -> None:
     monkeypatch.setattr("video_worker.application.consumidor.ESPERA_APOS_CANCELAR_S", 0.2)
     fila = FilaEmMemoria()
-    message_id = fila.enviar(solicitacao_json())
+    video_id = str(uuid.uuid4())
+    message_id = fila.enviar(solicitacao_json(video_id))
     liberar = threading.Event()
     iniciado = threading.Event()
 
@@ -182,11 +212,39 @@ def test_job_que_ignora_o_cancelamento_nao_trava_o_desligamento(
         # Sem o abandono, o consumidor esperaria o job (10 s).
         assert time.monotonic() - inicio < 6
         assert "jobs não terminaram após o cancelamento" in caplog.text
+        (registro,) = [r for r in caplog.records if "jobs não terminaram" in r.getMessage()]
+        assert registro.__dict__["mensagens"] == [{"message_id": message_id, "video_id": video_id}]
         assert not fila.apagada(message_id)
         # Devolvida na hora: a visibilidade padrão da fila (30 s) ainda não expirou.
         assert fila.visivel(message_id)
     finally:
         liberar.set()
+
+
+def test_erro_inesperado_no_job_e_registrado_com_os_ids(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class Inesperado(BaseException):
+        """Escapa do `except Exception` do job, como um erro que ninguém previu."""
+
+    fila = FilaEmMemoria()
+    video_id = str(uuid.uuid4())
+    message_id = fila.enviar(solicitacao_json(video_id))
+
+    class ProcessadorQueExplode:
+        def processar(
+            self, _solicitacao: object, _cancelar: threading.Event, _tentativa: int
+        ) -> None:
+            raise Inesperado
+
+    consumidor = ConsumidorDeJobs(fila, PublicadorEmMemoria(), ProcessadorQueExplode(), opcoes())
+    with rodando(consumidor):
+        esperar(lambda: "erro inesperado no job" in caplog.text)
+
+    (registro,) = [r for r in caplog.records if r.getMessage() == "erro inesperado no job"]
+    assert registro.__dict__["message_id"] == message_id
+    assert registro.__dict__["video_id"] == video_id
+    assert not fila.apagada(message_id)
 
 
 def test_sigterm_espera_o_job_que_termina_dentro_do_prazo() -> None:
