@@ -113,13 +113,13 @@ Caso de uso `ProcessarVideo`, a regra do projeto base (`main.go`, `processVideo`
 O pior caso de compressão é um frame 1080p de ruído: o PNG fica com cerca de
 6,24 MB (medido com o ffmpeg na revisão da PR, a partir de `rawvideo rgb24` de
 `/dev/urandom`). Com até 902 frames (duração desconhecida: `-t` de 900 s + 2 s),
-os frames de um job somam cerca de 5,6 GB (5,3 GiB). O pico do job é na extração
+os frames de um job somam cerca de 5,6 GB (5,2 GiB). O pico do job é na extração
 (vídeo baixado + frames); no zip o vídeo já foi apagado e cada PNG sai do disco
 ao entrar no zip, então o pico fica perto de uma cópia dos frames.
 
 | | Valor | Conta |
 |---|---|---|
-| `emptyDir.sizeLimit` | `13Gi` | 2 jobs × (5,3 GiB de frames + vídeo de até 1 GiB) |
+| `emptyDir.sizeLimit` | `13Gi` | 2 jobs × (5,2 GiB de frames + vídeo de até 1 GiB) |
 | `limits.ephemeral-storage` | `14Gi` | `sizeLimit` + logs e folga |
 | `requests.ephemeral-storage` | `2Gi` | Caso comum: vídeo de câmera gera frames bem menores |
 

@@ -75,5 +75,5 @@ spec:
         # Vídeo baixado, frames e zip de cada job. Some com o pod.
         - name: frames
           emptyDir:
-            # 2 jobs × (5,3 GiB de frames no pior caso + vídeo de até 1 GiB).
+            # 2 jobs × (5,2 GiB de frames no pior caso + vídeo de até 1 GiB).
             sizeLimit: 13Gi
