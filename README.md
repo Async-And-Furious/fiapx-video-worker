@@ -1,1 +1,99 @@
 # fiapx-video-worker
+
+Worker da FIAP X (Fase 5): consome os jobs da fila SQS, baixa o vídeo do S3,
+extrai 1 frame por segundo com ffmpeg, grava o zip no S3 e publica o resultado
+para a `video-api`. Não tem banco nem endpoint de negócio.
+
+- Arquitetura e fluxo: [`fiapx-video-api/docs`](https://github.com/Async-And-Furious/fiapx-video-api/tree/main/docs)
+  (ADR-0003, `processing-flow.md`, `event-catalog.md`)
+- Issues: épico [fiapx-video-api#20](https://github.com/Async-And-Furious/fiapx-video-api/issues/20)
+
+## Estrutura
+
+```
+src/video_worker/
+├── domain/        # regras puras, sem framework, AWS ou subprocesso
+├── application/   # casos de uso e portas (typing.Protocol)
+├── adapters/      # logs JSON, sinais, New Relic (SQS na #22; S3 e ffmpeg na #23)
+├── configuracao.py
+└── main.py        # composition root: monta os adaptadores e trata o SIGTERM
+tests/
+k8s/               # Namespace, ServiceAccount, ConfigMap e Deployment
+```
+
+## Desenvolvimento
+
+Pré-requisitos: [uv](https://docs.astral.sh/uv/) e, para os testes de
+integração do extrator, `ffmpeg` no `PATH`. O uv baixa o Python 3.14 sozinho.
+
+```bash
+uv sync                                   # dependências (uv.lock)
+uv run ruff check . && uv run ruff format --check .
+uv run mypy
+uv run pytest --cov                       # cobertura mínima: 80%
+```
+
+Rodar o worker localmente (as variáveis obrigatórias estão na tabela abaixo):
+
+```bash
+FILA_JOBS_URL=... FILA_JOBS_DLQ_URL=... FILA_RESULTADOS_URL=... BUCKET_ARQUIVOS=... \
+  uv run video-worker
+```
+
+## Configuração
+
+| Variável | Padrão | Descrição |
+|---|---|---|
+| `FILA_JOBS_URL` | obrigatória | URL da fila `fiapx-hml-video-jobs` |
+| `FILA_JOBS_DLQ_URL` | obrigatória | URL da DLQ de jobs |
+| `FILA_RESULTADOS_URL` | obrigatória | URL da fila `fiapx-hml-video-results` |
+| `BUCKET_ARQUIVOS` | obrigatória | Bucket dos vídeos e zips |
+| `AWS_REGION` | `us-east-2` | Região AWS |
+| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` ou `CRITICAL` |
+| `WORKER_CONCORRENCIA` | `2` | Jobs simultâneos por pod |
+| `VISIBILIDADE_SEGUNDOS` | `300` | Visibilidade renovada durante o job |
+| `INTERVALO_HEARTBEAT_SEGUNDOS` | `60` | Intervalo de renovação da visibilidade (menor que a visibilidade) |
+| `ESPERA_LONG_POLLING_SEGUNDOS` | `20` | `WaitTimeSeconds` do `ReceiveMessage` (0 a 20) |
+| `PRAZO_DESLIGAMENTO_SEGUNDOS` | `100` | Espera pelos jobs em andamento após o SIGTERM |
+| `DURACAO_MAXIMA_VIDEO_SEGUNDOS` | `900` | Vídeo mais longo é erro permanente |
+| `TIMEOUT_FFMPEG_SEGUNDOS` | `600` | Timeout do ffmpeg |
+| `DIRETORIO_TEMPORARIO` | diretório temporário do SO | Onde ficam vídeo, frames e zip de cada job |
+| `NEW_RELIC_LICENSE_KEY` | — | Sem ela, o agente da New Relic fica desligado |
+| `NEW_RELIC_APP_NAME` | — | `fiapx-video-worker-hml` em HML |
+
+Configuração inválida: o processo registra o erro e sai com código `2`.
+
+## Imagem
+
+Multi-stage, base `python:3.14-slim`, ffmpeg do Debian, usuário não-root
+(`uid 10001`), sem pip no runtime. O Python é o PID 1 e recebe o SIGTERM direto.
+
+```bash
+docker build -t fiapx-video-worker .
+docker run --rm --entrypoint ffmpeg fiapx-video-worker -version
+bash scripts/ci/testar-desligamento.sh fiapx-video-worker   # SIGTERM encerra limpo
+```
+
+## Esteira
+
+| Workflow | Quando | O que faz |
+|---|---|---|
+| `ci.yml` | todo PR e push na `main` | **tests**: ruff, mypy, pytest com cobertura ≥ 80% (com ffmpeg instalado). **sonar**: SonarCloud com Quality Gate bloqueante. **imagem**: build, `ffmpeg -version`, usuário não-root, SIGTERM e Trivy (HIGH/CRITICAL com correção reprovam). |
+| `deploy-hml.yml` | push na `main` (código, `k8s/`, Dockerfile) e `workflow_dispatch` | Build e push no ECR (tag = SHA), ConfigMap e Secret, rollout do Deployment no namespace `video-worker`. |
+
+Exceções do Trivy vão em `.trivyignore`, com justificativa e data de revisão.
+
+### Secrets e variáveis
+
+| Nome | Tipo | Onde | Uso |
+|---|---|---|---|
+| `SONAR_TOKEN` | secret | repositório | Projeto `Async-And-Furious_fiapx-video-worker` no SonarCloud |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | secret | environment `hml` | Push no ECR e acesso ao EKS (o session token é opcional) |
+| `NEW_RELIC_LICENSE_KEY` | secret | environment `hml` | Agente da New Relic (opcional) |
+| `EKS_CLUSTER_NAME` | variável | environment `hml` | Nome do cluster (fiapx-video-api#9) |
+| `BUCKET_ARQUIVOS` | variável | environment `hml` | Bucket de vídeos e zips (fiapx-video-api#10) |
+| `AWS_REGION`, `ECR_REPOSITORY`, `FILA_JOBS`, `FILA_JOBS_DLQ`, `FILA_RESULTADOS` | variável | environment `hml` | Opcionais; padrões: `us-east-2`, `fiapx-hml-video-worker` e os nomes de fila da fiapx-video-api#11 |
+
+O acesso do pod à AWS vem do **EKS Pod Identity** (ServiceAccount
+`video-worker/video-worker`, associação definida na fiapx-video-api#12): nenhuma
+credencial fixa no pod.

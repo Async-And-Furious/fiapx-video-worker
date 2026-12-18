@@ -1,0 +1,2 @@
+# Exceções do Trivy. Cada linha precisa de justificativa e data de revisão.
+# Formato: CVE-AAAA-NNNNN  # motivo (revisar em DD/MM/AAAA)
