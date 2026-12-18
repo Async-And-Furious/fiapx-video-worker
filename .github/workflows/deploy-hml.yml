@@ -110,12 +110,19 @@ jobs:
       - name: Resolver as URLs das filas
         run: |
           set -euo pipefail
-          url() { aws sqs get-queue-url --queue-name "$1" --query QueueUrl --output text; }
-          {
-            echo "FILA_JOBS_URL=$(url "$FILA_JOBS")"
-            echo "FILA_JOBS_DLQ_URL=$(url "$FILA_JOBS_DLQ")"
-            echo "FILA_RESULTADOS_URL=$(url "$FILA_RESULTADOS")"
-          } >> "$GITHUB_ENV"
+          # Atribuir antes de gravar: em echo "X=$(cmd)" a falha do cmd se perde e a URL sai vazia.
+          resolver() {
+            local url
+            url=$(aws sqs get-queue-url --queue-name "$2" --query QueueUrl --output text)
+            if [[ "$url" != https://* ]]; then
+              echo "::error::URL inválida para a fila $2: '$url'" >&2
+              return 1
+            fi
+            echo "$1=$url" >> "$GITHUB_ENV"
+          }
+          resolver FILA_JOBS_URL "$FILA_JOBS"
+          resolver FILA_JOBS_DLQ_URL "$FILA_JOBS_DLQ"
+          resolver FILA_RESULTADOS_URL "$FILA_RESULTADOS"
 
       - name: Preflight do cluster
         run: |
