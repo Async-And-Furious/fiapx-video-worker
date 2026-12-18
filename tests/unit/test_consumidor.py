@@ -129,6 +129,32 @@ def test_sigterm_no_meio_do_job_nao_apaga_e_a_mensagem_volta_na_hora() -> None:
     assert fila.visivel(message_id)
 
 
+def test_erro_comum_depois_do_cancelamento_devolve_a_mensagem_na_hora(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fila = FilaEmMemoria(visibilidade_padrao_s=60)
+    message_id = fila.enviar(solicitacao_json())
+    iniciado = threading.Event()
+
+    class ProcessadorQueFalhaAoSerCancelado:
+        def processar(self, _solicitacao: object, cancelar: threading.Event) -> None:
+            iniciado.set()
+            assert cancelar.wait(10)
+            raise RuntimeError("upload interrompido")  # não é JobCancelado
+
+    config = opcoes(concorrencia=1, visibilidade_s=60, prazo_desligamento_s=0.1)
+    consumidor = ConsumidorDeJobs(
+        fila, PublicadorEmMemoria(), ProcessadorQueFalhaAoSerCancelado(), config
+    )
+
+    with rodando(consumidor):
+        assert iniciado.wait(5)
+
+    assert "upload interrompido" in caplog.text
+    assert not fila.apagada(message_id)
+    assert fila.visivel(message_id)
+
+
 def test_prazo_de_desligamento_conta_a_partir_do_sinal(monkeypatch: pytest.MonkeyPatch) -> None:
     """SIGTERM no meio de um long polling não pode somar a espera do polling ao prazo."""
     fila = FilaEmMemoria()
