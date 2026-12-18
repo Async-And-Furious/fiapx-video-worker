@@ -91,8 +91,10 @@ Configuração inválida: o processo registra o erro e sai com código `2`.
   A thread da DLQ tem o que sobrar desse mesmo prazo (no mínimo 5 s) e também é *daemon*.
   O ffmpeg é encerrado com
   `terminate()` e o download do S3 é interrompido.
-- Todo log de job leva `video_id`, `user_id` e `event_id` (campos de correlação, sem precisar
-  passar `extra=`, inclusive os logs do ffmpeg e do S3) e também `message_id`.
+- Todo log emitido na thread do job e no heartbeat leva `video_id`, `user_id` e `event_id`
+  (campos de correlação, sem precisar passar `extra=`, inclusive os logs do adapter do ffmpeg e
+  os erros do S3, que voltam para a thread do job) e também `message_id`. Avisos internos das
+  threads de transferência do boto3 (`s3transfer`) saem sem esses campos.
 
 ## Processamento do vídeo
 

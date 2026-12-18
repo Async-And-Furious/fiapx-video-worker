@@ -15,6 +15,18 @@ AMBIENTE_MINIMO = {
 }
 
 
+@pytest.fixture(autouse=True)
+def restaurar_logger_raiz() -> Iterator[None]:
+    """``configurar_logs`` troca os handlers e o nível do root: cada teste devolve como estava."""
+    raiz = logging.getLogger()
+    handlers, nivel = raiz.handlers[:], raiz.level
+    try:
+        yield
+    finally:
+        raiz.handlers[:] = handlers
+        raiz.setLevel(nivel)
+
+
 @pytest.fixture
 def ambiente() -> dict[str, str]:
     return dict(AMBIENTE_MINIMO)
