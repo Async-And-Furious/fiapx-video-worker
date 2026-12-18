@@ -315,6 +315,9 @@ class ConsumidorDeJobs:
                 logger.exception(
                     "job falhou; a mensagem volta à fila", extra={**contexto, "tipo_erro": tipo}
                 )
+                if self._cancelar.is_set():
+                    # Falhou já no desligamento: volta na hora, como um job cancelado.
+                    self._devolver(mensagem, contexto)
             return
 
         try:
