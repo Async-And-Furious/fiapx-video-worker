@@ -62,6 +62,10 @@ class ExtratorDeFrames(Protocol):
         """Duração em segundos, ou ``None`` se o arquivo não a informa."""
         ...
 
+    def resolucao(self, video: Path, cancelar: threading.Event) -> tuple[int, int]:
+        """Largura e altura do vídeo, em pixels."""
+        ...
+
     def extrair(
         self, video: Path, pasta: Path, cancelar: threading.Event, limite_s: int | None = None
     ) -> list[Path]:

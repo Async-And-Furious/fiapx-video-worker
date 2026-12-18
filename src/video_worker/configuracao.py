@@ -26,6 +26,8 @@ class Configuracao:
     intervalo_heartbeat_s: int = 60
     espera_long_polling_s: int = 20
     duracao_maxima_video_s: int = 900
+    largura_maxima_video: int = 1920
+    altura_maxima_video: int = 1080
     timeout_ffmpeg_s: int = 600
     diretorio_temporario: str = tempfile.gettempdir()
     publicar_processamento_iniciado: bool = False
@@ -95,6 +97,8 @@ class Configuracao:
             duracao_maxima_video_s=inteiro(
                 "DURACAO_MAXIMA_VIDEO_SEGUNDOS", 900, lambda v: v > 0, positivo
             ),
+            largura_maxima_video=inteiro("LARGURA_MAXIMA_VIDEO", 1920, lambda v: v > 0, positivo),
+            altura_maxima_video=inteiro("ALTURA_MAXIMA_VIDEO", 1080, lambda v: v > 0, positivo),
             timeout_ffmpeg_s=inteiro("TIMEOUT_FFMPEG_SEGUNDOS", 600, lambda v: v > 0, positivo),
             diretorio_temporario=texto("DIRETORIO_TEMPORARIO", tempfile.gettempdir()),
             # Pendência do épico fiapx-video-api#20: desligado até o grupo decidir e a

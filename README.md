@@ -56,6 +56,7 @@ FILA_JOBS_URL=... FILA_JOBS_DLQ_URL=... FILA_RESULTADOS_URL=... BUCKET_ARQUIVOS=
 | `ESPERA_LONG_POLLING_SEGUNDOS` | `20` | `WaitTimeSeconds` do `ReceiveMessage` (0 a 20) |
 | `PRAZO_DESLIGAMENTO_SEGUNDOS` | `90` | Espera pelos jobs em andamento, contada a partir do SIGTERM (mais 10 s após cancelar) |
 | `DURACAO_MAXIMA_VIDEO_SEGUNDOS` | `900` | Vídeo mais longo é erro permanente |
+| `LARGURA_MAXIMA_VIDEO`, `ALTURA_MAXIMA_VIDEO` | `1920`, `1080` | Resolução acima disso é erro permanente. Vale também para vídeo em pé (1080x1920) |
 | `TIMEOUT_FFMPEG_SEGUNDOS` | `600` | Timeout do ffmpeg |
 | `DIRETORIO_TEMPORARIO` | diretório temporário do SO | Onde ficam vídeo, frames e zip de cada job |
 | `PUBLICAR_PROCESSAMENTO_INICIADO` | `false` | Publica `VideoProcessamentoIniciado` ao aceitar um job (*best effort*). Desligado até o grupo decidir a pendência do épico fiapx-video-api#20 e a `video-api` (#18) tratar o evento |
@@ -97,7 +98,8 @@ Caso de uso `ProcessarVideo`, a regra do projeto base (`main.go`, `processVideo`
    com ou sem erro.
 2. Baixa o vídeo do S3 em streaming (interrompido no SIGTERM). O arquivo local se chama sempre `video` (mais
    a extensão, se for uma das aceitas): o nome enviado pelo usuário nunca vira caminho.
-3. `ffprobe` lê a duração; acima de `DURACAO_MAXIMA_VIDEO_SEGUNDOS` é erro.
+3. `ffprobe` lê a duração e a resolução, antes de extrair; acima de
+   `DURACAO_MAXIMA_VIDEO_SEGUNDOS` ou de 1080p é erro.
 4. `ffmpeg -nostdin -hide_banner -loglevel error -i video -t <máximo + 2> -vf fps=1 -y frame_%04d.png`,
    por lista de argumentos (nunca `shell=True`), com timeout e `terminate()` no
    desligamento. Falha por disco cheio é passageira, não `VideoInvalido`.
@@ -127,7 +129,9 @@ falha passageira. Por isso o limite cobre o pior caso, e não o caso comum.
 
 Premissas e pendências:
 
-- **Vídeo de até 1 GiB.** O worker só limita a duração. O limite de tamanho do
+- **Vídeo de até 1080p.** O worker recusa resolução maior (decisão do grupo): um
+  frame 4K de ruído pesa quatro vezes mais e não caberia no `sizeLimit`.
+- **Vídeo de até 1 GiB.** O worker ainda não confere o tamanho. O limite de tamanho do
   upload é pendência do épico fiapx-video-api#13; se ficar acima de 1 GiB, o
   `sizeLimit` e o `limits.ephemeral-storage` sobem junto.
 - **Disco do nó.** O request baixo deixa 2 ou 3 workers por nó (ADR-0003 §4), mas

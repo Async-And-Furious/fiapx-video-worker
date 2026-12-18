@@ -22,6 +22,34 @@ def test_le_a_duracao_do_video() -> None:
     )
 
 
+@pytest.mark.parametrize("tamanho", ["1920x1080", "1080x1920", "3840x2160"])
+def test_le_a_resolucao_do_video(tmp_path: Path, tamanho: str) -> None:
+    video = tmp_path / "video.mp4"
+    origem = f"color=size={tamanho}:duration=1:rate=1"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", origem, str(video)],
+        check=True,
+        timeout=60,
+    )
+
+    largura, altura = ExtratorFfmpeg(timeout_s=60).resolucao(video, threading.Event())
+
+    assert f"{largura}x{altura}" == tamanho
+
+
+def test_audio_sem_video_e_invalido(tmp_path: Path) -> None:
+    audio = tmp_path / "video.mp4"
+    origem = "sine=duration=1"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", origem, str(audio)],
+        check=True,
+        timeout=60,
+    )
+
+    with pytest.raises(VideoInvalido, match="resolução"):
+        ExtratorFfmpeg(timeout_s=60).resolucao(audio, threading.Event())
+
+
 def test_video_de_10_s_gera_10_frames_png(tmp_path: Path) -> None:
     frames = ExtratorFfmpeg(timeout_s=60).extrair(VIDEO_10S, tmp_path, threading.Event())
 

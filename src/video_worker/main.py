@@ -20,6 +20,7 @@ from video_worker.adapters.sqs import FilaSqs, PublicadorSqs
 from video_worker.application.consumidor import ConsumidorDeJobs, OpcoesDoConsumidor
 from video_worker.application.processar_video import ProcessarVideo
 from video_worker.configuracao import Configuracao, ErroDeConfiguracao
+from video_worker.domain.video import LimitesDoVideo
 
 logger = logging.getLogger("video_worker")
 
@@ -36,7 +37,11 @@ def montar_e_consumir(config: Configuracao, parar: threading.Event) -> None:
         armazenamento=ArmazenamentoS3(cliente_s3(config.regiao_aws), config.bucket),
         extrator=ExtratorFfmpeg(timeout_s=config.timeout_ffmpeg_s),
         publicador=publicador,
-        duracao_maxima_s=config.duracao_maxima_video_s,
+        limites=LimitesDoVideo(
+            duracao_s=config.duracao_maxima_video_s,
+            largura=config.largura_maxima_video,
+            altura=config.altura_maxima_video,
+        ),
         diretorio_temporario=config.diretorio_temporario,
     )
     consumidor = ConsumidorDeJobs(

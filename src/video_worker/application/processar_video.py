@@ -18,7 +18,7 @@ from video_worker.application.portas import (
 )
 from video_worker.domain.erros import SemFrames, VideoInvalido
 from video_worker.domain.eventos import SolicitacaoDeProcessamento, video_processado
-from video_worker.domain.video import chave_zip, nome_local_do_video
+from video_worker.domain.video import LimitesDoVideo, chave_zip, nome_local_do_video
 
 logger = logging.getLogger(__name__)
 
@@ -31,13 +31,13 @@ class ProcessarVideo:
         armazenamento: ArmazenamentoDeArquivos,
         extrator: ExtratorDeFrames,
         publicador: PublicadorDeEventos,
-        duracao_maxima_s: int,
+        limites: LimitesDoVideo,
         diretorio_temporario: str | None = None,
     ) -> None:
         self._armazenamento = armazenamento
         self._extrator = extrator
         self._publicador = publicador
-        self._duracao_maxima_s = duracao_maxima_s
+        self._limites = limites
         self._diretorio_temporario = diretorio_temporario
 
     def processar(self, solicitacao: SolicitacaoDeProcessamento, cancelar: threading.Event) -> None:
@@ -51,7 +51,7 @@ class ProcessarVideo:
             self._armazenamento.baixar(solicitacao.chave_video, video, cancelar)
             logger.info("vídeo baixado", extra={**contexto, "bytes": video.stat().st_size})
 
-            maximo = self._duracao_maxima_s
+            maximo = self._limites.duracao_s
             duracao = self._extrator.duracao_s(video, cancelar)
             if duracao is None:
                 logger.warning(
@@ -59,6 +59,13 @@ class ProcessarVideo:
                 )
             elif duracao > maximo:
                 raise VideoInvalido(f"duração de {duracao:.0f} s acima do máximo de {maximo} s")
+
+            largura, altura = self._extrator.resolucao(video, cancelar)
+            if not self._limites.aceita_resolucao(largura, altura):
+                raise VideoInvalido(
+                    f"resolução de {largura}x{altura} acima do máximo de "
+                    f"{self._limites.largura}x{self._limites.altura}"
+                )
 
             pasta_frames = pasta / "frames"
             pasta_frames.mkdir()

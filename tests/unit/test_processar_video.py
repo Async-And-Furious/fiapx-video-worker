@@ -13,6 +13,7 @@ from video_worker.application.portas import JobCancelado
 from video_worker.application.processar_video import ProcessarVideo
 from video_worker.domain.erros import SemFrames, TempoEsgotado, VideoInvalido
 from video_worker.domain.eventos import SolicitacaoDeProcessamento, TipoEvento
+from video_worker.domain.video import LimitesDoVideo
 
 
 @pytest.fixture
@@ -29,7 +30,7 @@ def montar(
         armazenamento,
         extrator,
         publicador,
-        duracao_maxima_s=900,
+        limites=LimitesDoVideo(),
         diretorio_temporario=str(tmp_path),
     )
     return caso_de_uso, armazenamento, publicador
@@ -149,6 +150,34 @@ def test_video_acima_da_duracao_maxima_e_invalido_sem_extrair(
         caso_de_uso.processar(solicitacao, threading.Event())
 
     assert not extrator.extraiu
+
+
+@pytest.mark.parametrize("dimensoes", [(1920, 1080), (1080, 1920), (640, 480)])
+def test_resolucao_ate_o_maximo_e_aceita_em_pe_ou_deitada(
+    tmp_path: Path, solicitacao: SolicitacaoDeProcessamento, dimensoes: tuple[int, int]
+) -> None:
+    extrator = ExtratorFalso()
+    extrator.dimensoes = dimensoes
+    caso_de_uso, _, publicador = montar(tmp_path, solicitacao, extrator)
+
+    caso_de_uso.processar(solicitacao, threading.Event())
+
+    assert len(publicador.eventos) == 1
+
+
+@pytest.mark.parametrize("dimensoes", [(1922, 1080), (1920, 1082), (3840, 2160), (2160, 3840)])
+def test_resolucao_acima_do_maximo_e_invalida_sem_extrair(
+    tmp_path: Path, solicitacao: SolicitacaoDeProcessamento, dimensoes: tuple[int, int]
+) -> None:
+    extrator = ExtratorFalso()
+    extrator.dimensoes = dimensoes
+    caso_de_uso, _, _ = montar(tmp_path, solicitacao, extrator)
+
+    with pytest.raises(VideoInvalido, match=r"resolução de .* acima do máximo de 1920x1080"):
+        caso_de_uso.processar(solicitacao, threading.Event())
+
+    assert not extrator.extraiu
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_duracao_desconhecida_extrai_com_limite_de_tempo(

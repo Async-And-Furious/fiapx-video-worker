@@ -18,6 +18,7 @@ from video_worker.adapters.ffmpeg import ExtratorFfmpeg
 from video_worker.adapters.s3 import ArmazenamentoS3
 from video_worker.application.processar_video import ProcessarVideo
 from video_worker.domain.eventos import SolicitacaoDeProcessamento
+from video_worker.domain.video import LimitesDoVideo
 
 pytestmark = [
     pytest.mark.integracao,
@@ -43,7 +44,7 @@ def test_video_de_10_s_vira_zip_com_10_imagens_no_s3(
             ArmazenamentoS3(cliente_s3("us-east-1"), "bucket"),
             ExtratorFfmpeg(timeout_s=60),
             publicador,
-            duracao_maxima_s=900,
+            limites=LimitesDoVideo(),
             diretorio_temporario=str(tmp_path),
         ).processar(solicitacao, threading.Event())
 
