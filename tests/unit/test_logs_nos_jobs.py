@@ -27,6 +27,7 @@ from video_worker.application.portas import Mensagem
 from video_worker.application.processar_video import ProcessarVideo
 from video_worker.application.tratar_dlq import TratadorDaDlq
 from video_worker.domain.eventos import TipoEvento
+from video_worker.domain.video import LimitesDoVideo
 
 OPCOES = OpcoesDoConsumidor(
     concorrencia=1,
@@ -85,7 +86,7 @@ def _processador(
         armazenamento=armazenamento,
         extrator=extrator,
         publicador=publicador,
-        duracao_maxima_s=900,
+        limites=LimitesDoVideo(),
         diretorio_temporario=str(tmp_path),
     )
 
