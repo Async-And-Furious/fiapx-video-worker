@@ -12,6 +12,7 @@
   threads dele antes de sair.
 """
 
+import contextvars
 import logging
 import threading
 import time
@@ -83,11 +84,17 @@ class Heartbeat(AbstractContextManager["Heartbeat"]):
         self._contexto = contexto
         self._abandonar = abandonar
         self._parar = threading.Event()
-        self._thread = threading.Thread(
-            target=self._executar, name=f"heartbeat-{mensagem.message_id}", daemon=True
-        )
+        self._thread: threading.Thread | None = None
 
     def __enter__(self) -> Heartbeat:
+        # Thread nova não herda ContextVar: copia o contexto do job (campos de correlação)
+        # para que qualquer log do heartbeat saia com video_id, user_id e event_id.
+        self._thread = threading.Thread(
+            target=contextvars.copy_context().run,
+            args=(self._executar,),
+            name=f"heartbeat-{self._mensagem.message_id}",
+            daemon=True,
+        )
         self._thread.start()
         return self
 
@@ -98,7 +105,8 @@ class Heartbeat(AbstractContextManager["Heartbeat"]):
         _tb: TracebackType | None,
     ) -> None:
         self._parar.set()
-        self._thread.join()
+        if self._thread is not None:
+            self._thread.join()
 
     def _executar(self) -> None:
         while not self._parar.wait(self._intervalo_s):

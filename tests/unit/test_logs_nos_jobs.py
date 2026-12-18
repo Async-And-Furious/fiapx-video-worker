@@ -7,6 +7,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -20,7 +21,9 @@ from tests.fakes import (
 )
 from tests.mensagens import USER_ID, solicitacao_json
 from video_worker.adapters.ffmpeg import ExtratorFfmpeg
-from video_worker.application.consumidor import ConsumidorDeJobs, OpcoesDoConsumidor
+from video_worker.application.consumidor import ConsumidorDeJobs, Heartbeat, OpcoesDoConsumidor
+from video_worker.application.correlacao import campos_de_correlacao, correlacao
+from video_worker.application.portas import Mensagem
 from video_worker.application.processar_video import ProcessarVideo
 from video_worker.application.tratar_dlq import TratadorDaDlq
 from video_worker.domain.eventos import TipoEvento
@@ -34,6 +37,8 @@ OPCOES = OpcoesDoConsumidor(
 )
 
 # Segredos e formatos que nunca podem sair em log (ADR-0007 e a regra de logs do projeto).
+# É uma guarda contra regressão: hoje o worker não recebe nem gera URL assinada (não há
+# presign em src/) e não lida com token de usuário, então nenhum fluxo produz essas strings.
 PROIBIDOS_NO_LOG = (
     "X-Amz-Signature",
     "X-Amz-Credential",
@@ -219,3 +224,25 @@ def test_logs_do_job_e_da_dlq_levam_video_user_e_event_id(
         if r.getMessage() == "tentativas esgotadas; VideoFalhou publicado"
     ]
     assert _campos(vars(aviso_dlq)) == (video_id, USER_ID, event_id)
+
+
+def test_heartbeat_roda_com_os_campos_de_correlacao_do_job() -> None:
+    vistos: list[dict[str, str]] = []
+
+    class FilaQueAnota(FilaEmMemoria):
+        def alterar_visibilidade(self, mensagem: Mensagem, segundos: int) -> None:
+            vistos.append(dict(campos_de_correlacao()))
+            super().alterar_visibilidade(mensagem, segundos)
+
+    fila = FilaQueAnota()
+    fila.enviar(solicitacao_json(str(uuid.uuid4())))
+    [mensagem] = fila.receber(1, 0)
+    opcoes = replace(OPCOES, intervalo_heartbeat_s=0.01)
+
+    with (
+        correlacao(video_id="v-1", user_id="u-1", event_id="e-1"),
+        Heartbeat(fila, mensagem, opcoes, {}, threading.Event()),
+    ):
+        _esperar(lambda: bool(vistos))
+
+    assert vistos[0] == {"video_id": "v-1", "user_id": "u-1", "event_id": "e-1"}
