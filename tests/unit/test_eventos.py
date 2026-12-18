@@ -87,6 +87,27 @@ def test_rejeita_mensagem_fora_do_contrato(corpo: str, trecho: str) -> None:
         SolicitacaoDeProcessamento.do_json(corpo)
 
 
+def test_rejeita_user_id_com_barra() -> None:
+    video_id = str(uuid.uuid4())
+    corpo = solicitacao_json(
+        video_id, userId="a/b", payload={"chaveVideo": f"videos/a/b/{video_id}/x.mp4"}
+    )
+
+    with pytest.raises(MensagemInvalida, match="userId com barra"):
+        SolicitacaoDeProcessamento.do_json(corpo)
+
+
+@pytest.mark.parametrize("user_id", [".", ".."])
+def test_rejeita_user_id_que_sai_do_layout_por_usuario(user_id: str) -> None:
+    video_id = str(uuid.uuid4())
+    corpo = solicitacao_json(
+        video_id, userId=user_id, payload={"chaveVideo": f"videos/{user_id}/{video_id}/x.mp4"}
+    )
+
+    with pytest.raises(MensagemInvalida, match="userId inválido"):
+        SolicitacaoDeProcessamento.do_json(corpo)
+
+
 def test_json_aninhado_demais_vira_mensagem_invalida(monkeypatch: pytest.MonkeyPatch) -> None:
     # A profundidade que estoura a pilha depende da plataforma (no Linux do CI,
     # "[" * 100_000 ainda não estoura); o teste força o RecursionError.

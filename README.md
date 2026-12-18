@@ -14,7 +14,7 @@ para a `video-api`. Não tem banco nem endpoint de negócio.
 src/video_worker/
 ├── domain/        # regras puras, sem framework, AWS ou subprocesso
 ├── application/   # casos de uso e portas (typing.Protocol)
-├── adapters/      # SQS, logs JSON, sinais, New Relic (S3 e ffmpeg na #23)
+├── adapters/      # SQS, S3, ffmpeg, logs JSON, sinais, New Relic
 ├── configuracao.py
 └── main.py        # composition root: monta os adaptadores e trata o SIGTERM
 tests/
@@ -56,6 +56,7 @@ FILA_JOBS_URL=... FILA_JOBS_DLQ_URL=... FILA_RESULTADOS_URL=... BUCKET_ARQUIVOS=
 | `ESPERA_LONG_POLLING_SEGUNDOS` | `20` | `WaitTimeSeconds` do `ReceiveMessage` (0 a 20) |
 | `PRAZO_DESLIGAMENTO_SEGUNDOS` | `90` | Espera pelos jobs em andamento, contada a partir do SIGTERM (mais 10 s após cancelar) |
 | `DURACAO_MAXIMA_VIDEO_SEGUNDOS` | `900` | Vídeo mais longo é erro permanente |
+| `LARGURA_MAXIMA_VIDEO`, `ALTURA_MAXIMA_VIDEO` | `1920`, `1080` | Resolução acima disso é erro permanente. Vale também para vídeo em pé (1080x1920) |
 | `TIMEOUT_FFMPEG_SEGUNDOS` | `600` | Timeout do ffmpeg |
 | `DIRETORIO_TEMPORARIO` | diretório temporário do SO | Onde ficam vídeo, frames e zip de cada job |
 | `PUBLICAR_PROCESSAMENTO_INICIADO` | `false` | Publica `VideoProcessamentoIniciado` ao aceitar um job (*best effort*). Desligado até o grupo decidir a pendência do épico fiapx-video-api#20 e a `video-api` (#18) tratar o evento |
@@ -85,9 +86,69 @@ Configuração inválida: o processo registra o erro e sai com código `2`.
   terminam são cancelados e as mensagens deles voltam para a fila na hora
   (visibilidade 0), sem serem apagadas. Um job que ignora o cancelamento não
   segura o pod: depois de mais 10 s a mensagem dele também é devolvida e o
-  processo sai (as threads de job são *daemon*). O encerramento do ffmpeg com
-  `terminate()` chega com a fiapx-video-api#23.
+  processo sai (as threads de job são *daemon*). O ffmpeg é encerrado com
+  `terminate()` e o download do S3 é interrompido.
 - Todo log de job leva `video_id` e `message_id`.
+
+## Processamento do vídeo
+
+Caso de uso `ProcessarVideo`, a regra do projeto base (`main.go`, `processVideo`):
+
+1. Diretório temporário único por job (`TemporaryDirectory`), apagado ao final,
+   com ou sem erro.
+2. Baixa o vídeo do S3 em streaming (interrompido no SIGTERM). O arquivo local se chama sempre `video` (mais
+   a extensão, se for uma das aceitas): o nome enviado pelo usuário nunca vira caminho.
+3. `ffprobe` lê a duração e a resolução, antes de extrair; acima de
+   `DURACAO_MAXIMA_VIDEO_SEGUNDOS` ou de 1080p é erro.
+4. `ffmpeg -nostdin -hide_banner -loglevel error -i video -t <máximo + 2> -vf fps=1 -pix_fmt rgb24 -y frame_%04d.png`,
+   por lista de argumentos (nunca `shell=True`), com timeout e `terminate()` no
+   desligamento. Falha por disco cheio é passageira, não `VideoInvalido`.
+5. Zero frames é falha. Os PNGs vão para um zip `ZIP_STORED` (cada frame é apagado
+   ao entrar no zip, para economizar disco).
+6. Envia `zips/<userId>/<videoId>.zip` em streaming, com `x-amz-meta-frames`, e
+   publica `VideoProcessado` com a chave e a quantidade de frames.
+
+### Disco por job
+
+O pior caso de compressão é um frame 1080p de ruído: o PNG fica com cerca de
+6,24 MB (medido com o ffmpeg na revisão da PR, a partir de `rawvideo rgb24` de
+`/dev/urandom`). Com até 902 frames (duração desconhecida: `-t` de 900 s + 2 s),
+os frames de um job somam cerca de 5,6 GB (5,2 GiB). O pico do job é na extração
+(vídeo baixado + frames); no zip o vídeo já foi apagado e cada PNG sai do disco
+ao entrar no zip, então o pico fica perto de uma cópia dos frames.
+
+| | Valor | Conta |
+|---|---|---|
+| `emptyDir.sizeLimit` | `13Gi` | 2 jobs × (5,2 GiB de frames + vídeo de até 1 GiB) |
+| `limits.ephemeral-storage` | `14Gi` | `sizeLimit` + logs e folga |
+| `requests.ephemeral-storage` | `2Gi` | Caso comum: vídeo de câmera gera frames bem menores |
+
+Passar do `sizeLimit` faz o kubelet despejar o pod com os dois jobs (as
+mensagens voltam à fila pela visibilidade); não é o ENOSPC que o worker trata como
+falha passageira. Por isso o limite cobre o pior caso, e não o caso comum.
+
+Premissas e pendências:
+
+- **Vídeo de até 1080p.** O worker recusa resolução maior (decisão do grupo): um
+  frame 4K de ruído pesa quatro vezes mais e não caberia no `sizeLimit`.
+- **PNG de 8 bits por cor.** Sem o `-pix_fmt rgb24`, um vídeo de 10 bits (HDR)
+  geraria PNGs de 48 bits, com cerca de 10,3 MB por frame no pior caso medido.
+- **Vídeo de até 1 GiB.** O worker ainda não confere o tamanho. O limite de tamanho do
+  upload é pendência do épico fiapx-video-api#13; se ficar acima de 1 GiB, o
+  `sizeLimit` e o `limits.ephemeral-storage` sobem junto.
+- **Disco do nó.** O request baixo deixa 2 ou 3 workers por nó (ADR-0003 §4), mas
+  o pior caso simultâneo não cabe no disco padrão de 20 GiB dos nós do EKS: dois
+  workers no pior caso no mesmo nó usam cerca de 26 GiB. O nó precisa de disco
+  maior (fiapx-video-api#9) ou o pior caso fica restrito a um worker por nó; se o
+  disco do nó encher, o kubelet despeja pods por *DiskPressure*.
+
+Testes de integração (`-m integracao`) usam o ffmpeg real e o S3/SQS do `moto`;
+os que precisam de ffmpeg são pulados se ele não estiver no `PATH`. No Windows,
+rode a suíte num container:
+
+```bash
+docker run --rm -e UV_PROJECT_ENVIRONMENT=/tmp/venv -v "$PWD:/app" -w /app   ghcr.io/astral-sh/uv:python3.14-trixie-slim   sh -c "apt-get update -qq && apt-get install -y -qq ffmpeg >/dev/null && uv sync --frozen && uv run pytest --cov"
+```
 
 ## Imagem
 
