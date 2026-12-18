@@ -88,6 +88,7 @@ Configuração inválida: o processo registra o erro e sai com código `2`.
   segura o pod: depois de mais 10 s a mensagem dele também é devolvida e o
   processo sai (as threads de job são *daemon*). O ffmpeg é encerrado com
   `terminate()` e o download do S3 é interrompido.
+  A thread da DLQ tem o que sobrar desse mesmo prazo (no mínimo 5 s) e também é *daemon*.
 - Todo log de job leva `video_id` e `message_id`.
 
 ## Processamento do vídeo

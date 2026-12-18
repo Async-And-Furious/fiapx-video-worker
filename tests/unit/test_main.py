@@ -1,8 +1,9 @@
 import json
 import signal
 import threading
+import time
 from collections.abc import Iterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import boto3
 import pytest
@@ -10,7 +11,11 @@ from moto import mock_aws
 
 from tests.mensagens import solicitacao_json
 from video_worker import main as modulo_main
+from video_worker.adapters.sqs import FilaSqs
 from video_worker.configuracao import Configuracao
+
+if TYPE_CHECKING:
+    from mypy_boto3_sqs import SQSClient
 
 
 @pytest.fixture(autouse=True)
@@ -124,3 +129,43 @@ def test_consumir_dlq_liga_ou_desliga_o_tratador_da_dlq(
         modulo_main.montar_e_consumir(Configuracao.do_ambiente(ambiente), parar)
 
     assert bool(criados) is sobe
+
+
+def test_dlq_usa_a_visibilidade_configurada_e_nao_segura_o_desligamento(
+    ambiente: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    for nome, credencial in {"AWS_ACCESS_KEY_ID": "t", "AWS_SECRET_ACCESS_KEY": "t"}.items():
+        monkeypatch.setenv(nome, credencial)
+    monkeypatch.setattr(modulo_main, "ESPERA_MINIMA_DLQ_S", 0.1)
+    monkeypatch.setattr("video_worker.application.consumidor.ESPERA_APOS_CANCELAR_S", 0.0)
+    visibilidades: dict[str, int | None] = {}
+    liberar = threading.Event()
+
+    class FilaEspia(FilaSqs):
+        def __init__(self, cliente: SQSClient, url: str, visibilidade_s: int | None = None) -> None:
+            super().__init__(cliente, url, visibilidade_s)
+            visibilidades[url] = visibilidade_s
+
+    class TratadorPreso:
+        def __init__(self, *_args: object) -> None: ...
+
+        def executar(self, _parar: threading.Event) -> None:
+            liberar.wait(30)  # simula uma chamada do boto3 que não volta
+
+    monkeypatch.setattr(modulo_main, "FilaSqs", FilaEspia)
+    monkeypatch.setattr(modulo_main, "TratadorDaDlq", TratadorPreso)
+    ambiente |= {"CONSUMIR_DLQ": "true", "PRAZO_DESLIGAMENTO_SEGUNDOS": "1"}
+    config = Configuracao.do_ambiente(ambiente)
+    parar = threading.Event()
+    parar.set()
+
+    try:
+        inicio = time.monotonic()
+        with mock_aws():
+            modulo_main.montar_e_consumir(config, parar)
+        assert time.monotonic() - inicio < 10
+    finally:
+        liberar.set()
+
+    assert visibilidades[config.fila_jobs_dlq_url] == config.visibilidade_s
+    assert "tratador da DLQ não terminou no prazo" in caplog.text

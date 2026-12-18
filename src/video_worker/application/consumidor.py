@@ -152,6 +152,14 @@ class ConsumidorDeJobs:
         with self._trava:
             return len(self._em_andamento)
 
+    @property
+    def prazo_restante_s(self) -> float:
+        """Quanto falta, desde o sinal, do tempo reservado para os jobs saírem."""
+        agora = time.monotonic()
+        decorrido = agora - (self._momento_do_sinal or agora)
+        total = self._opcoes.prazo_desligamento_s + ESPERA_APOS_CANCELAR_S
+        return max(0.0, total - decorrido)
+
     def executar(self, parar: threading.Event) -> None:
         opcoes = self._opcoes
         logger.info(
