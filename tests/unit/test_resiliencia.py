@@ -14,6 +14,7 @@ from video_worker.application.processar_video import ProcessarVideo
 from video_worker.application.tratar_dlq import TratadorDaDlq
 from video_worker.domain.erros import VideoInvalido
 from video_worker.domain.eventos import SolicitacaoDeProcessamento, TipoEvento
+from video_worker.domain.video import LimitesDoVideo
 
 OPCOES = OpcoesDoConsumidor(
     concorrencia=1, espera_long_polling_s=0, prazo_desligamento_s=2, publicar_iniciado=False
@@ -47,7 +48,7 @@ def montar(
     solicitacao = SolicitacaoDeProcessamento.do_json(solicitacao_json(video_id))
     armazenamento = ArmazenamentoEmMemoria({solicitacao.chave_video: b"video"})
     publicador = PublicadorEmMemoria()
-    processar = ProcessarVideo(armazenamento, extrator, publicador, 900, str(tmp_path))
+    processar = ProcessarVideo(armazenamento, extrator, publicador, LimitesDoVideo(), str(tmp_path))
     return processar, armazenamento, publicador
 
 

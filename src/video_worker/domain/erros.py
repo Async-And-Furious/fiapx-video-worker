@@ -25,7 +25,9 @@ class CodigoDeErro(StrEnum):
 
 
 MOTIVOS: dict[CodigoDeErro, str] = {
-    CodigoDeErro.VIDEO_INVALIDO: "O arquivo enviado não é um vídeo válido.",
+    CodigoDeErro.VIDEO_INVALIDO: (
+        "O arquivo não é um vídeo válido ou passa da duração ou da resolução máxima."
+    ),
     CodigoDeErro.SEM_FRAMES: "Não foi possível extrair imagens do vídeo.",
     CodigoDeErro.TEMPO_ESGOTADO: "O processamento do vídeo excedeu o tempo limite.",
     CodigoDeErro.ARQUIVO_AUSENTE: "O arquivo do vídeo não foi encontrado.",

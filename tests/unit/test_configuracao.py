@@ -14,6 +14,7 @@ def test_carrega_obrigatorias_e_aplica_padroes_da_adr_0003(ambiente: dict[str, s
     assert config.espera_long_polling_s == 20
     assert config.prazo_desligamento_s == 90
     assert config.duracao_maxima_video_s == 900
+    assert (config.largura_maxima_video, config.altura_maxima_video) == (1920, 1080)
     assert config.timeout_ffmpeg_s == 600
     assert config.nivel_log == "INFO"
 
@@ -44,6 +45,7 @@ def test_lista_todas_as_obrigatorias_ausentes() -> None:
         ("ESPERA_LONG_POLLING_SEGUNDOS", "21", "entre 0 e 20"),
         ("VISIBILIDADE_SEGUNDOS", "50000", "entre 1 e 43200"),
         ("PRAZO_DESLIGAMENTO_SEGUNDOS", "-1", "negativo"),
+        ("ALTURA_MAXIMA_VIDEO", "0", "maior que zero"),
         ("LOG_LEVEL", "verboso", "LOG_LEVEL inválido"),
         ("INTERVALO_HEARTBEAT_SEGUNDOS", "300", "menor que VISIBILIDADE_SEGUNDOS"),
         ("PUBLICAR_PROCESSAMENTO_INICIADO", "talvez", "true ou false"),

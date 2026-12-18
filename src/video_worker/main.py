@@ -21,6 +21,7 @@ from video_worker.application.consumidor import ConsumidorDeJobs, OpcoesDoConsum
 from video_worker.application.processar_video import ProcessarVideo
 from video_worker.application.tratar_dlq import TratadorDaDlq
 from video_worker.configuracao import Configuracao, ErroDeConfiguracao
+from video_worker.domain.video import LimitesDoVideo
 
 logger = logging.getLogger("video_worker")
 
@@ -42,7 +43,11 @@ def montar_e_consumir(config: Configuracao, parar: threading.Event) -> None:
         armazenamento=armazenamento,
         extrator=ExtratorFfmpeg(timeout_s=config.timeout_ffmpeg_s),
         publicador=publicador,
-        duracao_maxima_s=config.duracao_maxima_video_s,
+        limites=LimitesDoVideo(
+            duracao_s=config.duracao_maxima_video_s,
+            largura=config.largura_maxima_video,
+            altura=config.altura_maxima_video,
+        ),
         diretorio_temporario=config.diretorio_temporario,
     )
     consumidor = ConsumidorDeJobs(
