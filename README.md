@@ -103,7 +103,7 @@ Caso de uso `ProcessarVideo`, a regra do projeto base (`main.go`, `processVideo`
    a extensão, se for uma das aceitas): o nome enviado pelo usuário nunca vira caminho.
 3. `ffprobe` lê a duração e a resolução, antes de extrair; acima de
    `DURACAO_MAXIMA_VIDEO_SEGUNDOS` ou de 1080p é erro.
-4. `ffmpeg -nostdin -hide_banner -loglevel error -i video -t <máximo + 2> -vf fps=1 -y frame_%04d.png`,
+4. `ffmpeg -nostdin -hide_banner -loglevel error -i video -t <máximo + 2> -vf fps=1 -pix_fmt rgb24 -y frame_%04d.png`,
    por lista de argumentos (nunca `shell=True`), com timeout e `terminate()` no
    desligamento. Falha por disco cheio é passageira, não `VideoInvalido`.
 5. Zero frames é falha. Os PNGs vão para um zip `ZIP_STORED` (cada frame é apagado
@@ -134,6 +134,8 @@ Premissas e pendências:
 
 - **Vídeo de até 1080p.** O worker recusa resolução maior (decisão do grupo): um
   frame 4K de ruído pesa quatro vezes mais e não caberia no `sizeLimit`.
+- **PNG de 8 bits por cor.** Sem o `-pix_fmt rgb24`, um vídeo de 10 bits (HDR)
+  geraria PNGs de 48 bits, com cerca de 10,3 MB por frame no pior caso medido.
 - **Vídeo de até 1 GiB.** O worker ainda não confere o tamanho. O limite de tamanho do
   upload é pendência do épico fiapx-video-api#13; se ficar acima de 1 GiB, o
   `sizeLimit` e o `limits.ephemeral-storage` sobem junto.

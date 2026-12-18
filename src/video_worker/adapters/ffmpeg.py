@@ -124,6 +124,9 @@ class ExtratorFfmpeg:
                 *limite,
                 "-vf",
                 f"fps={FRAMES_POR_SEGUNDO}",
+                # Vídeo de 10 bits (HDR) geraria PNG de 48 bits, fora da conta de disco do pod.
+                "-pix_fmt",
+                "rgb24",
                 "-y",
                 str(pasta / PADRAO_FRAME),
             ],

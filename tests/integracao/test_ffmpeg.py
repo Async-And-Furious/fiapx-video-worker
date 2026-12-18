@@ -57,6 +57,22 @@ def test_video_de_10_s_gera_10_frames_png(tmp_path: Path) -> None:
     assert all(f.read_bytes().startswith(b"\x89PNG") for f in frames)
 
 
+def test_video_de_10_bits_gera_png_de_8_bits_por_cor(tmp_path: Path) -> None:
+    video = tmp_path / "video.mkv"
+    origem = "testsrc=duration=1:size=160x120:rate=1"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", origem]
+        + ["-c:v", "ffv1", "-pix_fmt", "yuv420p10le", str(video)],
+        check=True,
+        timeout=60,
+    )
+
+    [frame] = ExtratorFfmpeg(timeout_s=60).extrair(video, tmp_path, threading.Event())
+
+    # Cabeçalho do PNG (IHDR): byte 24 é a profundidade por canal; byte 25, o tipo (2 = RGB).
+    assert tuple(frame.read_bytes()[24:26]) == (8, 2)
+
+
 def test_arquivo_corrompido_com_extensao_aceita_e_video_invalido(tmp_path: Path) -> None:
     corrompido = tmp_path / "video.mp4"
     corrompido.write_bytes(b"isto nao e um video" * 100)
