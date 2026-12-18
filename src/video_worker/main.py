@@ -19,10 +19,15 @@ from video_worker.adapters.sinais import instalar_tratador_de_desligamento
 from video_worker.adapters.sqs import FilaSqs, PublicadorSqs
 from video_worker.application.consumidor import ConsumidorDeJobs, OpcoesDoConsumidor
 from video_worker.application.processar_video import ProcessarVideo
+from video_worker.application.tratar_dlq import TratadorDaDlq
 from video_worker.configuracao import Configuracao, ErroDeConfiguracao
 from video_worker.domain.video import LimitesDoVideo
 
 logger = logging.getLogger("video_worker")
+
+# Mínimo para a thread da DLQ sair quando os jobs já gastaram todo o prazo. Com os 90 s do
+# prazo, os 10 s após cancelar e até 10 s da New Relic, cabe nos 120 s do Deployment.
+ESPERA_MINIMA_DLQ_S = 5.0
 
 SAIDA_OK = 0
 SAIDA_CONFIGURACAO_INVALIDA = 2
@@ -33,8 +38,9 @@ Executor = Callable[[Configuracao, threading.Event], None]
 def montar_e_consumir(config: Configuracao, parar: threading.Event) -> None:
     sqs = cliente_sqs(config.regiao_aws, config.espera_long_polling_s)
     publicador = PublicadorSqs(sqs, config.fila_resultados_url)
+    armazenamento = ArmazenamentoS3(cliente_s3(config.regiao_aws), config.bucket)
     processador = ProcessarVideo(
-        armazenamento=ArmazenamentoS3(cliente_s3(config.regiao_aws), config.bucket),
+        armazenamento=armazenamento,
         extrator=ExtratorFfmpeg(timeout_s=config.timeout_ffmpeg_s),
         publicador=publicador,
         limites=LimitesDoVideo(
@@ -58,7 +64,32 @@ def montar_e_consumir(config: Configuracao, parar: threading.Event) -> None:
         ),
         tarefa=tarefa_em_background,
     )
-    consumidor.executar(parar)
+    tratador_dlq: threading.Thread | None = None
+    if config.consumir_dlq:
+        tratador = TratadorDaDlq(
+            # Sem a visibilidade explícita valeria o padrão da fila (30 s), e outra réplica
+            # poderia receber a mesma mensagem no meio do tratamento.
+            FilaSqs(sqs, config.fila_jobs_dlq_url, visibilidade_s=config.visibilidade_s),
+            publicador,
+            armazenamento,
+            config.espera_long_polling_s,
+        )
+        # daemon: se passar do prazo no desligamento, não segura o processo até o SIGKILL.
+        tratador_dlq = threading.Thread(
+            target=tratador.executar, args=(parar,), name="dlq", daemon=True
+        )
+        tratador_dlq.start()
+    try:
+        consumidor.executar(parar)
+    finally:
+        parar.set()  # se o consumidor sair por erro, o tratador da DLQ também para
+        if tratador_dlq is not None:
+            tratador_dlq.join(timeout=max(ESPERA_MINIMA_DLQ_S, consumidor.prazo_restante_s))
+            if tratador_dlq.is_alive():
+                logger.warning(
+                    "tratador da DLQ não terminou no prazo; a mensagem volta quando a "
+                    "visibilidade expirar"
+                )
 
 
 def main(

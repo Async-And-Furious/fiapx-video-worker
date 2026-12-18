@@ -46,7 +46,7 @@ def test_video_de_10_s_vira_zip_com_10_imagens_no_s3(
             publicador,
             limites=LimitesDoVideo(),
             diretorio_temporario=str(tmp_path),
-        ).processar(solicitacao, threading.Event())
+        ).processar(solicitacao, threading.Event(), tentativa=1)
 
         objeto = s3.get_object(Bucket="bucket", Key=f"zips/{USER_ID}/{video_id}.zip")
         conteudo = objeto["Body"].read()

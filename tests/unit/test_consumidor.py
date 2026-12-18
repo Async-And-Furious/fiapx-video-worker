@@ -137,7 +137,9 @@ def test_erro_comum_depois_do_cancelamento_devolve_a_mensagem_na_hora(
     iniciado = threading.Event()
 
     class ProcessadorQueFalhaAoSerCancelado:
-        def processar(self, _solicitacao: object, cancelar: threading.Event) -> None:
+        def processar(
+            self, _solicitacao: object, cancelar: threading.Event, _tentativa: int
+        ) -> None:
             iniciado.set()
             assert cancelar.wait(10)
             raise RuntimeError("upload interrompido")  # não é JobCancelado
@@ -194,7 +196,9 @@ def test_job_que_ignora_o_cancelamento_nao_trava_o_desligamento(
     iniciado = threading.Event()
 
     class ProcessadorTeimoso:
-        def processar(self, _solicitacao: object, _cancelar: threading.Event) -> None:
+        def processar(
+            self, _solicitacao: object, _cancelar: threading.Event, _tentativa: int = 1
+        ) -> None:
             iniciado.set()
             liberar.wait(10)  # simula um upload ao S3 que não olha o cancelamento
 
@@ -228,7 +232,9 @@ def test_erro_inesperado_no_job_e_registrado_com_os_ids(
     message_id = fila.enviar(solicitacao_json(video_id))
 
     class ProcessadorQueExplode:
-        def processar(self, _solicitacao: object, _cancelar: threading.Event) -> None:
+        def processar(
+            self, _solicitacao: object, _cancelar: threading.Event, _tentativa: int
+        ) -> None:
             raise Inesperado
 
     consumidor = ConsumidorDeJobs(fila, PublicadorEmMemoria(), ProcessadorQueExplode(), opcoes())
@@ -502,7 +508,7 @@ _SCRIPT_JOB_TEIMOSO = textwrap.dedent(
     iniciado = threading.Event()
 
     class ProcessadorTeimoso:
-        def processar(self, _solicitacao, _cancelar):
+        def processar(self, *_args):
             iniciado.set()
             time.sleep(60)  # ignora o cancelamento
 
