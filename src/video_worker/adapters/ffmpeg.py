@@ -101,7 +101,12 @@ class ExtratorFfmpeg:
             self._timeout_ffprobe_s,
             cancelar,
         )
-        faixas = [(f.get("width", 0), f.get("height", 0)) for f in json.loads(saida)["streams"]]
+        try:
+            streams = json.loads(saida)["streams"]
+        except (ValueError, KeyError, TypeError) as erro:
+            # Sem isto, o erro seria passageiro e o job só terminaria na DLQ.
+            raise VideoInvalido(f"ffprobe devolveu saída ilegível: {saida[:200]!r}") from erro
+        faixas = [(f.get("width", 0), f.get("height", 0)) for f in streams]
         largura, altura = max(faixas, key=lambda f: f[0] * f[1], default=(0, 0))
         if largura <= 0 or altura <= 0:
             raise VideoInvalido("ffprobe não informou a resolução do vídeo")
