@@ -10,6 +10,7 @@ from video_worker.adapters.aws import cliente_s3, cliente_sqs
 from video_worker.adapters.ffmpeg import ExtratorFfmpeg
 from video_worker.adapters.logs import configurar_logs
 from video_worker.adapters.observabilidade import (
+    MetricasNewRelic,
     encerrar_new_relic,
     iniciar_new_relic,
     tarefa_em_background,
@@ -39,6 +40,7 @@ def montar_e_consumir(config: Configuracao, parar: threading.Event) -> None:
     sqs = cliente_sqs(config.regiao_aws, config.espera_long_polling_s)
     publicador = PublicadorSqs(sqs, config.fila_resultados_url)
     armazenamento = ArmazenamentoS3(cliente_s3(config.regiao_aws), config.bucket)
+    metricas = MetricasNewRelic()
     processador = ProcessarVideo(
         armazenamento=armazenamento,
         extrator=ExtratorFfmpeg(timeout_s=config.timeout_ffmpeg_s),
@@ -49,6 +51,7 @@ def montar_e_consumir(config: Configuracao, parar: threading.Event) -> None:
             altura=config.altura_maxima_video,
         ),
         diretorio_temporario=config.diretorio_temporario,
+        metricas=metricas,
     )
     consumidor = ConsumidorDeJobs(
         fila=FilaSqs(sqs, config.fila_jobs_url, visibilidade_s=config.visibilidade_s),
@@ -73,6 +76,7 @@ def montar_e_consumir(config: Configuracao, parar: threading.Event) -> None:
             publicador,
             armazenamento,
             config.espera_long_polling_s,
+            metricas,
         )
         # daemon: se passar do prazo no desligamento, não segura o processo até o SIGKILL.
         tratador_dlq = threading.Thread(

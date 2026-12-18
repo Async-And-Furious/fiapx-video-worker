@@ -15,6 +15,7 @@ Resiliência (fiapx-video-api#24):
 import logging
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 from video_worker.application.empacotamento import empacotar_frames
@@ -22,7 +23,9 @@ from video_worker.application.idempotencia import METADADO_FRAMES, frames_do_zip
 from video_worker.application.portas import (
     ArmazenamentoDeArquivos,
     ExtratorDeFrames,
+    MetricasDeProcessamento,
     PublicadorDeEventos,
+    SemMetricas,
 )
 from video_worker.domain.erros import SemFrames, TipoDeErro, VideoInvalido, classificar_erro
 from video_worker.domain.eventos import (
@@ -36,15 +39,18 @@ logger = logging.getLogger(__name__)
 
 
 class ProcessarVideo:
-    def __init__(
+    def __init__(  # noqa: PLR0913 - as dependências do caso de uso, injetadas pelo main
         self,
         armazenamento: ArmazenamentoDeArquivos,
         extrator: ExtratorDeFrames,
         publicador: PublicadorDeEventos,
         limites: LimitesDoVideo,
         diretorio_temporario: str | None = None,
+        *,
+        metricas: MetricasDeProcessamento | None = None,
     ) -> None:
         self._armazenamento = armazenamento
+        self._metricas = metricas or SemMetricas()
         self._extrator = extrator
         self._publicador = publicador
         self._limites = limites
@@ -58,6 +64,8 @@ class ProcessarVideo:
     ) -> None:
         contexto = {"video_id": solicitacao.video_id, "user_id": solicitacao.user_id}
         destino = chave_zip(solicitacao.user_id, solicitacao.video_id)
+        inicio = time.monotonic()
+        bytes_zip: int | None = None  # None: zip já existia, nada foi processado agora
         try:
             qtd_frames = frames_do_zip_existente(self._armazenamento, destino)
             if qtd_frames is not None:
@@ -66,7 +74,7 @@ class ProcessarVideo:
                     extra={**contexto, "qtd_frames": qtd_frames},
                 )
             else:
-                qtd_frames = self._gerar_zip(solicitacao, destino, cancelar)
+                qtd_frames, bytes_zip = self._gerar_zip(solicitacao, destino, cancelar)
         except Exception as erro:
             classificacao = classificar_erro(erro, tentativa)
             if classificacao.tipo is not TipoDeErro.PERMANENTE or classificacao.codigo is None:
@@ -76,14 +84,20 @@ class ProcessarVideo:
                 extra={**contexto, "codigo": classificacao.codigo, "detalhe": str(erro)},
             )
             self._publicador.publicar(video_falhou(solicitacao, classificacao.codigo))
+            self._metricas.video_falhou(solicitacao.video_id, str(classificacao.codigo))
             return
 
         self._publicador.publicar(video_processado(solicitacao, destino, qtd_frames))
         logger.info("VideoProcessado publicado", extra={**contexto, "qtd_frames": qtd_frames})
+        # Republicação idempotente não conta: o vídeo já foi contado quando o zip foi gerado.
+        if bytes_zip is not None:
+            duracao_ms = round((time.monotonic() - inicio) * 1000)
+            self._metricas.video_processado(solicitacao.video_id, duracao_ms, qtd_frames, bytes_zip)
 
     def _gerar_zip(
         self, solicitacao: SolicitacaoDeProcessamento, destino: str, cancelar: threading.Event
-    ) -> int:
+    ) -> tuple[int, int]:
+        """Gera e envia o zip; devolve a quantidade de frames e o tamanho do zip em bytes."""
         contexto = {"video_id": solicitacao.video_id}
         with tempfile.TemporaryDirectory(
             prefix=f"job-{solicitacao.video_id}-", dir=self._diretorio_temporario
@@ -131,8 +145,6 @@ class ProcessarVideo:
             arquivo_zip = pasta / "frames.zip"
             qtd_frames = empacotar_frames(frames, arquivo_zip)
             self._armazenamento.enviar(arquivo_zip, destino, {METADADO_FRAMES: str(qtd_frames)})
-            logger.info(
-                "zip enviado",
-                extra={**contexto, "chave_zip": destino, "bytes": arquivo_zip.stat().st_size},
-            )
-        return qtd_frames
+            bytes_zip = arquivo_zip.stat().st_size
+            logger.info("zip enviado", extra={**contexto, "chave_zip": destino, "bytes": bytes_zip})
+        return qtd_frames, bytes_zip

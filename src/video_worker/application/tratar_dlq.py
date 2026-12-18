@@ -26,7 +26,9 @@ from video_worker.application.portas import (
     ArmazenamentoDeArquivos,
     Fila,
     Mensagem,
+    MetricasDeProcessamento,
     PublicadorDeEventos,
+    SemMetricas,
 )
 from video_worker.domain.erros import CodigoDeErro
 from video_worker.domain.eventos import (
@@ -51,8 +53,10 @@ class TratadorDaDlq:
         publicador: PublicadorDeEventos,
         armazenamento: ArmazenamentoDeArquivos,
         espera_long_polling_s: int = 20,
+        metricas: MetricasDeProcessamento | None = None,
     ) -> None:
         self._dlq = dlq
+        self._metricas = metricas or SemMetricas()
         self._publicador = publicador
         self._armazenamento = armazenamento
         self._espera_s = espera_long_polling_s
@@ -108,6 +112,9 @@ class TratadorDaDlq:
             else:
                 self._publicador.publicar(
                     video_falhou(solicitacao, CodigoDeErro.TENTATIVAS_ESGOTADAS)
+                )
+                self._metricas.video_falhou(
+                    solicitacao.video_id, str(CodigoDeErro.TENTATIVAS_ESGOTADAS)
                 )
                 logger.warning(
                     "tentativas esgotadas; VideoFalhou publicado",
