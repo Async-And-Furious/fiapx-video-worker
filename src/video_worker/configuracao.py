@@ -21,13 +21,14 @@ class Configuracao:
     regiao_aws: str = "us-east-2"
     nivel_log: str = "INFO"
     concorrencia: int = 2
-    prazo_desligamento_s: int = 100
+    prazo_desligamento_s: int = 90
     visibilidade_s: int = 300
     intervalo_heartbeat_s: int = 60
     espera_long_polling_s: int = 20
     duracao_maxima_video_s: int = 900
     timeout_ffmpeg_s: int = 600
     diretorio_temporario: str = tempfile.gettempdir()
+    publicar_processamento_iniciado: bool = False
 
     @classmethod
     def do_ambiente(cls, env: Mapping[str, str]) -> Configuracao:
@@ -53,6 +54,17 @@ class Configuracao:
                 erros.append(f"{nome} {regra} (recebido: {valor})")
             return valor
 
+        def booleano(nome: str, padrao: bool) -> bool:
+            bruto = env.get(nome, "").strip().lower()
+            if not bruto:
+                return padrao
+            if bruto in {"true", "1", "sim"}:
+                return True
+            if bruto in {"false", "0", "nao", "não"}:
+                return False
+            erros.append(f"{nome} deve ser true ou false (recebido: {bruto!r})")
+            return padrao
+
         positivo = "deve ser maior que zero"
         config = cls(
             fila_jobs_url=texto("FILA_JOBS_URL"),
@@ -63,7 +75,7 @@ class Configuracao:
             nivel_log=texto("LOG_LEVEL", "INFO").upper(),
             concorrencia=inteiro("WORKER_CONCORRENCIA", 2, lambda v: v > 0, positivo),
             prazo_desligamento_s=inteiro(
-                "PRAZO_DESLIGAMENTO_SEGUNDOS", 100, lambda v: v >= 0, "não pode ser negativo"
+                "PRAZO_DESLIGAMENTO_SEGUNDOS", 90, lambda v: v >= 0, "não pode ser negativo"
             ),
             visibilidade_s=inteiro(
                 "VISIBILIDADE_SEGUNDOS",
@@ -85,6 +97,9 @@ class Configuracao:
             ),
             timeout_ffmpeg_s=inteiro("TIMEOUT_FFMPEG_SEGUNDOS", 600, lambda v: v > 0, positivo),
             diretorio_temporario=texto("DIRETORIO_TEMPORARIO", tempfile.gettempdir()),
+            # Pendência do épico fiapx-video-api#20: desligado até o grupo decidir e a
+            # video-api (#18) tratar o evento; sem isso ele iria para a DLQ de resultados.
+            publicar_processamento_iniciado=booleano("PUBLICAR_PROCESSAMENTO_INICIADO", False),
         )
         if config.nivel_log not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
             erros.append(f"LOG_LEVEL inválido (recebido: {config.nivel_log!r})")
