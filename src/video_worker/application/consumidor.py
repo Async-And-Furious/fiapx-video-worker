@@ -12,6 +12,7 @@
   threads dele antes de sair.
 """
 
+import contextvars
 import logging
 import threading
 import time
@@ -21,6 +22,7 @@ from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import dataclass
 from types import TracebackType
 
+from video_worker.application.correlacao import correlacao
 from video_worker.application.portas import (
     LIMITE_SQS_POR_RECEBIMENTO,
     Fila,
@@ -90,11 +92,17 @@ class Heartbeat(AbstractContextManager["Heartbeat"]):
         self._contexto = contexto
         self._abandonar = abandonar
         self._parar = threading.Event()
-        self._thread = threading.Thread(
-            target=self._executar, name=f"heartbeat-{mensagem.message_id}", daemon=True
-        )
+        self._thread: threading.Thread | None = None
 
     def __enter__(self) -> Heartbeat:
+        # Thread nova não herda ContextVar: copia o contexto do job (campos de correlação)
+        # para que qualquer log do heartbeat saia com video_id, user_id e event_id.
+        self._thread = threading.Thread(
+            target=contextvars.copy_context().run,
+            args=(self._executar,),
+            name=f"heartbeat-{self._mensagem.message_id}",
+            daemon=True,
+        )
         self._thread.start()
         return self
 
@@ -105,7 +113,8 @@ class Heartbeat(AbstractContextManager["Heartbeat"]):
         _tb: TracebackType | None,
     ) -> None:
         self._parar.set()
-        self._thread.join()
+        if self._thread is not None:
+            self._thread.join()
 
     def _executar(self) -> None:
         while not self._parar.wait(self._intervalo_s):
@@ -298,6 +307,21 @@ class ConsumidorDeJobs:
             logger.error("mensagem fora do contrato", extra={**contexto, "erro": str(erro)})
             return
         contexto["video_id"] = solicitacao.video_id
+        contexto["user_id"] = solicitacao.user_id
+        contexto["event_id"] = solicitacao.event_id
+        with correlacao(
+            video_id=solicitacao.video_id,
+            user_id=solicitacao.user_id,
+            event_id=solicitacao.event_id,
+        ):
+            self._processar_job(solicitacao, mensagem, contexto)
+
+    def _processar_job(
+        self,
+        solicitacao: SolicitacaoDeProcessamento,
+        mensagem: Mensagem,
+        contexto: dict[str, object],
+    ) -> None:
         logger.info("job aceito", extra=contexto)
         self._publicar_iniciado(solicitacao, mensagem, contexto)
 
