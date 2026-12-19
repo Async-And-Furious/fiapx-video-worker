@@ -88,6 +88,17 @@ def test_sem_resolucao_vira_video_invalido(
         extrator.resolucao(tmp_path / "video", threading.Event())
 
 
+@pytest.mark.parametrize("saida", ["", "isto não é JSON", '{"streams": [', "{}", "[]", "null"])
+def test_saida_ilegivel_do_ffprobe_vira_video_invalido(
+    tmp_path: Path, saida: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    extrator = ExtratorFfmpeg(timeout_s=10)
+    monkeypatch.setattr(extrator, "_executar", lambda *_: saida)
+
+    with pytest.raises(VideoInvalido, match="saída ilegível"):
+        extrator.resolucao(tmp_path / "video", threading.Event())
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="morte por sinal só em POSIX")
 def test_processo_morto_por_sinal_e_passageiro_e_nao_video_invalido() -> None:
     comando = [sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"]
