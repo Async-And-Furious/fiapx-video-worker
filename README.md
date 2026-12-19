@@ -205,7 +205,7 @@ bash scripts/ci/testar-desligamento.sh fiapx-video-worker   # SIGTERM encerra li
 | Workflow | Quando | O que faz |
 |---|---|---|
 | `ci.yml` | todo PR e push na `main` | **tests**: ruff, mypy, pytest com cobertura ≥ 80% (com ffmpeg instalado). **sonar**: SonarCloud com Quality Gate bloqueante. **imagem**: build, `ffmpeg -version`, usuário não-root, SIGTERM e Trivy (HIGH/CRITICAL com correção reprovam). |
-| `deploy-hml.yml` | push na `main` (código, `k8s/`, Dockerfile) e `workflow_dispatch` | Build e push no ECR (tag = SHA), ConfigMap e Secret, rollout do Deployment no namespace `video-worker`. |
+| `deploy-hml.yml` | push na `main` (código, `k8s/`, Dockerfile) e `workflow_dispatch` | Build e push no ECR (tag = SHA), ConfigMap e Secret, rollout do Deployment no namespace `video-worker`. Sem `EKS_CLUSTER_NAME` ou `BUCKET_ARQUIVOS`, ou com o cluster fora do ar, termina com aviso, sem implantar. |
 
 Exceções do Trivy vão em `.trivyignore`, com justificativa e data de revisão.
 
