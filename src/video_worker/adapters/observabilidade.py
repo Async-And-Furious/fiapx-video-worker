@@ -40,6 +40,44 @@ def encerrar_new_relic() -> None:
     _ativo = False
 
 
+class MetricasNewRelic:
+    """Eventos customizados de negócio (#28). Sem o agente ativo, não faz nada.
+
+    Consulta da duração média: ``SELECT average(duracao_ms) FROM VideoProcessadoMetric``.
+    """
+
+    def video_processado(
+        self, video_id: str, duracao_ms: int, qtd_frames: int, bytes_zip: int
+    ) -> None:
+        self._registrar(
+            "VideoProcessadoMetric",
+            {
+                "video_id": video_id,
+                "duracao_ms": duracao_ms,
+                "qtd_frames": qtd_frames,
+                "bytes_zip": bytes_zip,
+            },
+        )
+
+    def video_falhou(self, video_id: str, codigo: str) -> None:
+        self._registrar("VideoFalhouMetric", {"video_id": video_id, "codigo": codigo})
+
+    @staticmethod
+    def _registrar(tipo: str, atributos: Mapping[str, Any]) -> None:
+        if not _ativo:
+            return
+        import newrelic.agent  # noqa: PLC0415
+
+        try:
+            # application explícita: o tratador da DLQ roda fora de uma transação.
+            newrelic.agent.record_custom_event(
+                tipo, dict(atributos), application=newrelic.agent.application()
+            )
+        except Exception:
+            # Métrica nunca derruba o job: o resultado já foi publicado.
+            logger.warning("falha ao registrar evento na New Relic", exc_info=True)
+
+
 @contextmanager
 def tarefa_em_background(nome: str, atributos: Mapping[str, Any] | None = None) -> Iterator[None]:
     """Registra o bloco como uma transação *non-web* na New Relic."""

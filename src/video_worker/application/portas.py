@@ -35,6 +35,28 @@ class PublicadorDeEventos(Protocol):
     def publicar(self, evento: Envelope) -> None: ...
 
 
+class MetricasDeProcessamento(Protocol):
+    """Eventos de negócio para o dashboard (#28). Sem dado pessoal: só ids e números."""
+
+    def video_processado(
+        self, video_id: str, duracao_ms: int, qtd_frames: int, bytes_zip: int
+    ) -> None: ...
+
+    def video_falhou(self, video_id: str, codigo: str) -> None: ...
+
+
+class SemMetricas:
+    """Não registra nada: testes e execução sem New Relic."""
+
+    def video_processado(
+        self, video_id: str, duracao_ms: int, qtd_frames: int, bytes_zip: int
+    ) -> None:
+        pass
+
+    def video_falhou(self, video_id: str, codigo: str) -> None:
+        pass
+
+
 class ProcessadorDeVideo(Protocol):
     """Processa um job até publicar o resultado.
 

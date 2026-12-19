@@ -177,6 +177,18 @@ Todo vídeo termina em `CONCLUIDO` ou `ERRO`. A decisão fica em uma função s�
 `VideoFalhou` leva `{codigo, motivo}`; `motivo` é texto curto para o usuário, e o
 stderr do ffmpeg só vai para o log.
 
+## Métricas de negócio
+
+Eventos customizados na New Relic (fiapx-video-api#28), sem dado pessoal:
+
+| Evento | Quando | Atributos |
+|---|---|---|
+| `VideoProcessadoMetric` | Zip gerado e `VideoProcessado` publicado. A republicação idempotente não conta | `video_id`, `duracao_ms` (do início do job à publicação), `qtd_frames`, `bytes_zip` |
+| `VideoFalhouMetric` | `VideoFalhou` publicado, no job ou na DLQ | `video_id`, `codigo` |
+
+Exemplo: `SELECT average(duracao_ms) FROM VideoProcessadoMetric SINCE 1 hour ago`.
+Uma falha do agente ao registrar o evento só gera um aviso no log: o job segue.
+
 ## Imagem
 
 Multi-stage, base `python:3.14-slim`, ffmpeg do Debian, usuário não-root

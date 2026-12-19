@@ -24,6 +24,11 @@ class AgenteFalso(types.ModuleType):
     def application(self) -> str:
         return "app"
 
+    def record_custom_event(self, tipo: str, atributos: dict[str, Any], application: Any) -> None:
+        if atributos.get("video_id") == "explode":
+            raise RuntimeError("agente fora")
+        self.chamadas.append(("evento", (tipo, atributos, application)))
+
     def add_custom_attribute(self, chave: str, valor: Any) -> None:
         self.chamadas.append(("atributo", (chave, valor)))
 
@@ -75,4 +80,36 @@ def test_com_license_key_registra_tarefa_em_background_e_encerra(agente: AgenteF
         ("atributo", ("video_id", "v-1")),
         ("fim_background_task", "processar_video"),
         ("shutdown_agent", 10.0),
+    ]
+
+
+def test_metricas_sem_agente_ativo_nao_registram(agente: AgenteFalso) -> None:
+    observabilidade.MetricasNewRelic().video_falhou("v-1", "SEM_FRAMES")
+
+    assert agente.chamadas == []
+
+
+def test_metricas_viram_eventos_customizados_sem_dado_pessoal(
+    agente: AgenteFalso, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(observabilidade, "_ativo", True)
+    metricas = observabilidade.MetricasNewRelic()
+
+    metricas.video_processado("v-1", duracao_ms=1500, qtd_frames=12, bytes_zip=2048)
+    metricas.video_falhou("v-2", "TENTATIVAS_ESGOTADAS")
+    metricas.video_falhou("explode", "SEM_FRAMES")  # falha no agente não derruba o job
+
+    assert agente.chamadas == [
+        (
+            "evento",
+            (
+                "VideoProcessadoMetric",
+                {"video_id": "v-1", "duracao_ms": 1500, "qtd_frames": 12, "bytes_zip": 2048},
+                "app",
+            ),
+        ),
+        (
+            "evento",
+            ("VideoFalhouMetric", {"video_id": "v-2", "codigo": "TENTATIVAS_ESGOTADAS"}, "app"),
+        ),
     ]

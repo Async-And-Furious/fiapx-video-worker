@@ -236,3 +236,26 @@ class ExtratorFalso:
             caminho.write_bytes(b"\x89PNG" + bytes([i % 256]))
             caminhos.append(caminho)
         return caminhos
+
+
+class MetricasEmMemoria:
+    """Guarda os eventos de negócio (#28) em vez de enviá-los à New Relic."""
+
+    def __init__(self) -> None:
+        self.processados: list[dict[str, object]] = []
+        self.falhas: list[dict[str, object]] = []
+
+    def video_processado(
+        self, video_id: str, duracao_ms: int, qtd_frames: int, bytes_zip: int
+    ) -> None:
+        self.processados.append(
+            {
+                "video_id": video_id,
+                "duracao_ms": duracao_ms,
+                "qtd_frames": qtd_frames,
+                "bytes_zip": bytes_zip,
+            }
+        )
+
+    def video_falhou(self, video_id: str, codigo: str) -> None:
+        self.falhas.append({"video_id": video_id, "codigo": codigo})
