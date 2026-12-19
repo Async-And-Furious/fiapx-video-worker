@@ -39,12 +39,30 @@ jobs:
     runs-on: ubuntu-latest
     environment: hml
     outputs:
+      configurado: ${{ steps.ambiente.outputs.configurado }}
       imagem: ${{ steps.imagem.outputs.ref }}
     steps:
+      # ADR-0006 §6: com o ambiente desligado, o deploy termina com aviso, sem falhar (igual à video-api).
+      - name: Conferir variáveis do ambiente hml
+        id: ambiente
+        run: |
+          set -euo pipefail
+          faltando=()
+          for nome in EKS_CLUSTER_NAME BUCKET_ARQUIVOS; do
+            [[ -n "${!nome}" ]] || faltando+=("$nome")
+          done
+          if (( ${#faltando[@]} )); then
+            echo "::warning::Nada foi implantado. Variáveis ausentes no environment hml: ${faltando[*]} (ver README, seção Esteira)."
+          else
+            echo 'configurado=true' >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Checkout
+        if: steps.ambiente.outputs.configurado == 'true'
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Credenciais AWS
+        if: steps.ambiente.outputs.configurado == 'true'
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           aws-region: ${{ env.AWS_REGION }}
@@ -54,6 +72,7 @@ jobs:
 
       - name: Build e push (tag = SHA do commit; reaproveita se já existe)
         id: imagem
+        if: steps.ambiente.outputs.configurado == 'true'
         run: |
           set -euo pipefail
           conta=$(aws sts get-caller-identity --query Account --output text)
@@ -76,7 +95,7 @@ jobs:
   deploy:
     name: Deploy no EKS
     needs: imagem
-    if: ${{ success() && github.ref == 'refs/heads/main' }}
+    if: ${{ needs.imagem.outputs.configurado == 'true' }}
     runs-on: ubuntu-latest
     environment: hml
     env:
@@ -96,18 +115,21 @@ jobs:
       - name: Setup kubectl
         uses: azure/setup-kubectl@829323503d1be3d00ca8346e5391ca0b07a9ab0d # v5
 
-      - name: Conferir variáveis do ambiente hml
+      - name: Preflight do cluster
+        id: cluster
         run: |
           set -euo pipefail
-          faltando=()
-          [[ -n "$EKS_CLUSTER_NAME" ]] || faltando+=(EKS_CLUSTER_NAME)
-          [[ -n "$BUCKET_ARQUIVOS" ]] || faltando+=(BUCKET_ARQUIVOS)
-          if (( ${#faltando[@]} )); then
-            echo "::error::Variáveis ausentes no environment hml: ${faltando[*]} (ver README, seção Deploy)."
-            exit 1
+          status=$(aws eks describe-cluster --name "$EKS_CLUSTER_NAME" --query 'cluster.status' --output text 2>/dev/null || echo AUSENTE)
+          if [[ "$status" != 'ACTIVE' ]]; then
+            echo "::warning::Imagem publicada, mas nada foi implantado: cluster $EKS_CLUSTER_NAME está $status. Rode o workflow de novo depois do up."
+            exit 0
           fi
+          aws eks update-kubeconfig --name "$EKS_CLUSTER_NAME"
+          kubectl get --raw=/readyz >/dev/null
+          echo 'no_ar=true' >> "$GITHUB_OUTPUT"
 
       - name: Resolver as URLs das filas
+        if: steps.cluster.outputs.no_ar == 'true'
         run: |
           set -euo pipefail
           # Atribuir antes de gravar: em echo "X=$(cmd)" a falha do cmd se perde e a URL sai vazia.
@@ -124,15 +146,8 @@ jobs:
           resolver FILA_JOBS_DLQ_URL "$FILA_JOBS_DLQ"
           resolver FILA_RESULTADOS_URL "$FILA_RESULTADOS"
 
-      - name: Preflight do cluster
-        run: |
-          set -euo pipefail
-          status=$(aws eks describe-cluster --name "$EKS_CLUSTER_NAME" --query 'cluster.status' --output text)
-          [[ "$status" == 'ACTIVE' ]] || { echo "Cluster EKS não está ACTIVE: $status" >&2; exit 1; }
-          aws eks update-kubeconfig --name "$EKS_CLUSTER_NAME"
-          kubectl get --raw=/readyz >/dev/null
-
       - name: Renderizar manifests
+        if: steps.cluster.outputs.no_ar == 'true'
         run: |
           set -euo pipefail
           destino="$RUNNER_TEMP/k8s"
@@ -149,6 +164,7 @@ jobs:
           fi
 
       - name: Aplicar namespace, ServiceAccount, ConfigMap e Secret
+        if: steps.cluster.outputs.no_ar == 'true'
         env:
           NEW_RELIC_LICENSE_KEY: ${{ secrets.NEW_RELIC_LICENSE_KEY }}
         run: |
@@ -164,6 +180,7 @@ jobs:
           fi
 
       - name: Rollout do worker
+        if: steps.cluster.outputs.no_ar == 'true'
         run: |
           set -euo pipefail
           kubectl apply -f "$RUNNER_TEMP/k8s/deployment.yaml"
