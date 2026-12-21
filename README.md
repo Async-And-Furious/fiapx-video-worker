@@ -142,11 +142,37 @@ Premissas e pendências:
 - **Vídeo de até 1 GiB.** O worker ainda não confere o tamanho. O limite de tamanho do
   upload é pendência do épico fiapx-video-api#13; se ficar acima de 1 GiB, o
   `sizeLimit` e o `limits.ephemeral-storage` sobem junto.
-- **Disco do nó.** O request baixo deixa 2 ou 3 workers por nó (ADR-0003 §4), mas
-  o pior caso simultâneo não cabe no disco padrão de 20 GiB dos nós do EKS: dois
-  workers no pior caso no mesmo nó usam cerca de 26 GiB. O nó precisa de disco
-  maior (fiapx-video-api#9) ou o pior caso fica restrito a um worker por nó; se o
-  disco do nó encher, o kubelet despeja pods por *DiskPressure*.
+- **Disco do nó.** Dois workers no mesmo nó podem ocupar **26 GiB** só nos
+  volumes temporários (2 × `13Gi`). Para dimensionar o nó, reserve **28 GiB**
+  para os dois pods (2 × `14Gi`, incluindo logs e folga), além do espaço para
+  o sistema, imagens e demais pods. Só os volumes já excedem os 20 GiB do disco
+  raiz padrão de um grupo EKS Linux. Disco insuficiente pode causar *DiskPressure*
+  e despejo de pods.
+
+#### Capacidade para o HPA
+
+A [ADR-0003 §4](https://github.com/Async-And-Furious/fiapx-video-api/blob/7d7ca69784ec03084ba69749ad577ea7f515ae0c/docs/adr/0003-mensageria-e-processamento-assincrono.md#4-valores-iniciais)
+estima 2 ou 3 workers **no cluster inteiro**, com dois nós `t3.medium`. O teto
+do HPA por CPU ainda depende do número de nós disponíveis, do disco útil e
+das folgas medidas em HML, além das decisões da
+[#9](https://github.com/Async-And-Furious/fiapx-video-api/issues/9) e do
+[#20](https://github.com/Async-And-Furious/fiapx-video-api/issues/20).
+
+1. Em cada nó elegível, consulte `Allocatable` com `kubectl describe node`.
+   As reservas configuradas do sistema já estão descontadas. Subtraia os
+   requests dos outros pods, incluindo os componentes do cluster e as
+   réplicas da API previstas no pico (mínimo de duas na #25).
+2. Pegue o menor número inteiro de workers que cabe na CPU (`1000m` por pod),
+   na RAM (`512Mi`), no disco de agendamento (`2Gi`) e nas vagas de pods.
+   Confira também a folga real no pico, com pelo menos `1Gi` de RAM e `14Gi`
+   de disco por worker acima dos limiares de despejo, após o uso dos demais
+   serviços, do sistema e das imagens.
+3. Reserve por nó espaço para pods extras de atualização (`maxSurge: 1` nos
+   Deployments da API e do worker) e pods ainda encerrando. Some as vagas
+   restantes se o agendamento respeitar a distribuição calculada e use a
+   menor capacidade entre os cenários de HML exigidos. Valide com dois vídeos
+   simultâneos por worker, no maior tamanho aceito e na maior concentração
+   de workers por nó permitida.
 
 Testes de integração (`-m integracao`) usam o ffmpeg real e o S3/SQS do `moto`;
 os que precisam de ffmpeg são pulados se ele não estiver no `PATH`. No Windows,
@@ -205,7 +231,7 @@ bash scripts/ci/testar-desligamento.sh fiapx-video-worker   # SIGTERM encerra li
 | Workflow | Quando | O que faz |
 |---|---|---|
 | `ci.yml` | todo PR e push na `main` | **tests**: ruff, mypy, pytest com cobertura ≥ 80% (com ffmpeg instalado). **sonar**: SonarCloud com Quality Gate bloqueante. **imagem**: build, `ffmpeg -version`, usuário não-root, SIGTERM e Trivy (HIGH/CRITICAL com correção reprovam). |
-| `deploy-hml.yml` | push na `main` (código, `k8s/`, Dockerfile) e `workflow_dispatch` | Build e push no ECR (tag = SHA), ConfigMap e Secret, rollout do Deployment no namespace `video-worker`. Sem `EKS_CLUSTER_NAME` ou `BUCKET_ARQUIVOS`, ou com o cluster fora do ar, termina com aviso, sem implantar. |
+| [`deploy-hml.yml`](.github/workflows/deploy-hml.yml) | Push na `main` para os caminhos do filtro `paths` e disparo manual pela `main` | Publica ou reaproveita a imagem no ECR (tag = SHA do commit) e implanta no EKS. |
 
 Exceções do Trivy vão em `.trivyignore`, com justificativa e data de revisão.
 
@@ -214,12 +240,69 @@ Exceções do Trivy vão em `.trivyignore`, com justificativa e data de revisão
 | Nome | Tipo | Onde | Uso |
 |---|---|---|---|
 | `SONAR_TOKEN` | secret | repositório | Projeto `Async-And-Furious_fiapx-video-worker` no SonarCloud |
-| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | secret | environment `hml` | Push no ECR e acesso ao EKS (o session token é opcional) |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | secret | environment `hml` | Credenciais do workflow atual para ECR, consulta das filas no SQS e acesso ao EKS (session token só com credenciais temporárias) |
 | `NEW_RELIC_LICENSE_KEY` | secret | environment `hml` | Agente da New Relic (opcional) |
 | `EKS_CLUSTER_NAME` | variável | environment `hml` | Nome do cluster (fiapx-video-api#9) |
 | `BUCKET_ARQUIVOS` | variável | environment `hml` | Bucket de vídeos e zips (fiapx-video-api#10) |
 | `AWS_REGION`, `ECR_REPOSITORY`, `FILA_JOBS`, `FILA_JOBS_DLQ`, `FILA_RESULTADOS` | variável | environment `hml` | Opcionais; padrões: `us-east-2`, `fiapx-hml-video-worker` e os nomes de fila da fiapx-video-api#11 |
 
-O acesso do pod à AWS vem do **EKS Pod Identity** (ServiceAccount
-`video-worker/video-worker`, associação definida na fiapx-video-api#12): nenhuma
-credencial fixa no pod.
+### Deploy em homologação
+
+1. **Confirme a infraestrutura.** Siga a ordem `base` → `runtime` do [guia de infraestrutura](https://github.com/Async-And-Furious/fiapx-infra).
+   Para implantar o worker, o repositório ECR e o cluster EKS precisam estar
+   disponíveis ([#9](https://github.com/Async-And-Furious/fiapx-video-api/issues/9)),
+   junto com o bucket S3 ([#10](https://github.com/Async-And-Furious/fiapx-video-api/issues/10))
+   e as filas de jobs, DLQ de jobs e resultados ([#11](https://github.com/Async-And-Furious/fiapx-video-api/issues/11)).
+   O runner do GitHub precisa alcançar o endpoint do EKS. A identidade de
+   deploy usada pelo runner precisa de autorização no Kubernetes para
+   aplicar o namespace `video-worker` e, nele, a ServiceAccount, o ConfigMap,
+   o Secret da New Relic (quando configurado) e o Deployment, além de
+   consultar e acompanhar o rollout. Para consumir as filas e acessar o
+   bucket, o pod depende da associação do EKS Pod Identity
+   para `video-worker/video-worker`, prevista na [#12](https://github.com/Async-And-Furious/fiapx-video-api/issues/12).
+2. **Configure o environment `hml`.** Preencha `EKS_CLUSTER_NAME` e
+   `BUCKET_ARQUIVOS` com os nomes provisionados e configure os secrets AWS
+   da tabela. O workflow resolve as URLs das três filas pelos nomes e as
+   grava no [ConfigMap](k8s/configmap.yaml). A definição da autenticação da
+   esteira e do acesso do runner ao cluster segue na
+   [#8](https://github.com/Async-And-Furious/fiapx-video-api/issues/8).
+3. **Dispare pela `main`.** Em **Actions**, abra **Deploy HML**, clique em
+   **Run workflow** e selecione `main`. Use o disparo manual após subir a
+   infraestrutura ou alterar a configuração do environment. Uma alteração
+   só no README fica fora do filtro de deploy automático.
+4. **Confirme o rollout.** Procure o digest da imagem no resumo e a etapa
+   **Rollout do worker** concluída no job **Deploy no EKS**. Uma execução
+   verde pode ter pulado o deploy. Se `EKS_CLUSTER_NAME` ou `BUCKET_ARQUIVOS`
+   estiverem vazias, o aviso vem antes do build. Se o EKS não retornar
+   `ACTIVE` na consulta do cluster, a imagem pode estar no ECR mesmo sem
+   rollout.
+
+   Se apenas `NEW_RELIC_LICENSE_KEY` mudou e o deploy repetiu o mesmo commit
+   com o mesmo ConfigMap, o workflow atualiza o Secret, mas o rollout pode
+   terminar com o pod anterior. A chave entra como variável de ambiente na
+   criação do pod. Após a etapa que aplica o Secret terminar com sucesso,
+   um operador autorizado deve anotar o nome do pod atual e executar no
+   contexto de HML:
+
+   ```bash
+   kubectl rollout restart deployment/video-worker --namespace video-worker
+   kubectl rollout status deployment/video-worker --namespace video-worker --timeout=10m
+   kubectl get pods --namespace video-worker --selector app=video-worker
+   ```
+
+   Confirme que há um pod com nome novo e que a nova réplica está pronta.
+
+5. **Verifique o processamento.** Rode o teste quando as rotas de vídeo das
+   issues [#15](https://github.com/Async-And-Furious/fiapx-video-api/issues/15) a
+   [#17](https://github.com/Async-And-Furious/fiapx-video-api/issues/17) e o
+   consumidor de resultados ([#18](https://github.com/Async-And-Furious/fiapx-video-api/issues/18))
+   estiverem ativos em HML. Envie um vídeo curto e confirme o upload seguindo
+   o [contrato de rotas aprovado na ADR-0005](https://github.com/Async-And-Furious/fiapx-video-api/blob/7d7ca69784ec03084ba69749ad577ea7f515ae0c/docs/adr/0005-autenticacao-cognito-e-borda.md#rotas).
+   Com o contexto de HML configurado no `kubectl`, consulte
+   `kubectl logs --namespace video-worker --selector app=video-worker --tail=200`.
+   Procure `VideoProcessado publicado` pelo `video_id` do teste e confira
+   o status `CONCLUIDO` e o download do ZIP na API.
+
+O [Deployment](k8s/deployment.yaml) sobe uma réplica. A escala automática
+e os ajustes de capacidade seguem na [#25](https://github.com/Async-And-Furious/fiapx-video-api/issues/25)
+e dependem do cluster e do serviço de métricas da #9.
